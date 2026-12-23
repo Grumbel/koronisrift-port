@@ -10,14 +10,15 @@ from the `.d64` image, so there is no 1541 emulation and no loading time.
 
 ## Graphics
 
-The landscape of the rifts is drawn with OpenGL: the game's map, camera and
-colors, but in the resolution of the window, with a longer view distance and
-smooth motion. Everything else is the original picture, including the sprites
-in the landscape. F2 switches to the original graphics and back at any time,
+The rifts are drawn with OpenGL: the game's map, camera and colors, but in the
+resolution of the window, with a longer view distance and smooth motion. Hulks,
+saucers and the robot use the game's pictures of them with smooth outlines, at
+full detail at any distance. The cockpit, crosshair, shots and debris are the
+original picture. F2 switches to the original graphics and back at any time,
 `--original` starts with them. The game itself is the same either way.
 
-As the view is longer than in the original, mountains can be seen that the
-original does not show yet.
+As the view is longer than in the original, mountains and hulks can be seen that
+the original does not show yet.
 
 ## Running
 
@@ -40,6 +41,9 @@ all options.
 | Tab              | Fast forward while held              |
 | F9               | Swap joystick port                   |
 | F11              | Fullscreen                           |
+
+To use the buttons below the view while driving, move the crosshair to the
+bottom and press fire while still holding down.
 
 Saved games are stored in `~/.local/share/koronisrift/`, the disk image is
 never written to.

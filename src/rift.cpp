@@ -7,13 +7,19 @@
 #include <iterator>
 #include <numbers>
 
+#include "shapes.hpp"
+
 namespace {
 
 constexpr double CELL_HEIGHT = 128; // height units in the size of a cell
 constexpr int HULK_HEIGHT = 32;
+constexpr double NEAR = 0.03; // cells
+constexpr double FAR = 40;
 constexpr int VIEW_ROW = 6;         // first character row of the 3D view
 
 constexpr uint16_t HEIGHT_TILE = 0x0400;
+constexpr uint16_t ALTITUDE = 0xff5d;
+constexpr uint16_t HULK_COLOR = 0x7802;
 constexpr uint16_t HULK_EXISTS = 0x35fc;
 constexpr uint16_t HULK_LAST = 0x77d9;
 constexpr uint16_t HULK_X = 0x77da;
@@ -22,7 +28,7 @@ constexpr uint16_t RIFT_MAP = 0x780a;
 constexpr uint16_t RIFT_MAP_SIZE = 0x190; // up to the last row, 47
 constexpr uint16_t SCREEN = 0x8000;
 constexpr uint16_t TILT_SLOPE = 0xfb75;
-constexpr uint16_t TILT = 0xfb77;
+constexpr uint16_t TILT_TABLE = 0xfb55; // 32 entries from left to right
 constexpr uint16_t CAMERA_HEADING = 0xfe8f;
 constexpr uint16_t CAMERA_X = 0xfea3;
 constexpr uint16_t CAMERA_Y = 0xfea5;
@@ -31,6 +37,18 @@ constexpr uint16_t FLASH_COUNT = 0xff6a;
 constexpr uint16_t FLASH_COLOR = 0xff6c;
 constexpr uint16_t SKY_COLOR = 0xff8b;
 constexpr uint16_t PAUSED = 0xffec;
+constexpr uint16_t SPRITE_2_POINTER = 0xff8c;
+
+// One byte for each of the four objects: two saucers, hulk, robot
+constexpr uint16_t OBJECT_ACTIVE = 0xf908;
+constexpr uint16_t OBJECT_COLOR = 0xf90c;
+constexpr uint16_t OBJECT_SHAPE = 0xf911;
+constexpr uint16_t OBJECT_X_FRACTION = 0xf915;
+constexpr uint16_t OBJECT_X = 0xf919;
+constexpr uint16_t OBJECT_Y_FRACTION = 0xf91d;
+constexpr uint16_t OBJECT_Y = 0xf921;
+constexpr uint16_t OBJECT_EXPLOSION = 0xf977;
+constexpr uint16_t OBJECT_LINES = 0xf97f;
 
 int word(uint8_t const* ram, uint16_t addr)
 {
@@ -51,6 +69,64 @@ RiftCamera mix(RiftCamera const& a, RiftCamera const& b, double t)
 {
   return {mix(a.x, b.x, t),           mix(a.y, b.y, t),       mix_angle(a.heading, b.heading, t),
           mix(a.height, b.height, t), mix(a.tilt, b.tilt, t), mix(a.roll, b.roll, t)};
+}
+
+RiftObject mix(RiftObject const& a, RiftObject const& b, double t)
+{
+  constexpr double MAX_STEP = 1; // cells, anything else is a different object
+  if (!a.visible || !b.visible || a.kind != b.kind || std::abs(a.x - b.x) > MAX_STEP ||
+      std::abs(a.y - b.y) > MAX_STEP) {
+    return b;
+  }
+  RiftObject object = b;
+  object.x = mix(a.x, b.x, t);
+  object.y = mix(a.y, b.y, t);
+  object.lines = mix(a.lines, b.lines, t);
+  object.dissolved = mix(a.dissolved, b.dissolved, t);
+  return object;
+}
+
+RiftView mix(RiftView const& a, RiftView const& b, double t)
+{
+  RiftView view;
+  view.camera = mix(a.camera, b.camera, t);
+  for (size_t i = 0; i < view.objects.size(); ++i) {
+    view.objects[i] = mix(a.objects[i], b.objects[i], t);
+  }
+  return view;
+}
+
+/** One of the objects the game shows itself */
+RiftObject read_object(uint8_t const* ram, int i)
+{
+  constexpr int LINES_HIDDEN = 0x3c;    // saucer above the window
+  constexpr int EXPLOSION_START = 0x28; // counts down
+  constexpr int EXPLOSION_DUST = 0x1e;  // only particles from here
+  constexpr int ALTITUDE_HIDDEN = 0x74; // too high for objects
+
+  RiftObject object;
+  int const explosion = ram[OBJECT_EXPLOSION + i];
+  object.kind = i == 2   ? RiftObject::Kind::HULK
+                : i == 3 ? RiftObject::Kind::ROBOT
+                         : RiftObject::Kind::SAUCER;
+  object.visible = ram[OBJECT_ACTIVE + i] && (!explosion || explosion >= EXPLOSION_DUST) &&
+                   ram[ALTITUDE] < ALTITUDE_HIDDEN;
+  object.x = ram[OBJECT_X + i];
+  object.y = ram[OBJECT_Y + i];
+  if (object.kind != RiftObject::Kind::HULK) {
+    object.x += ram[OBJECT_X_FRACTION + i] / 256.0;
+    object.y += ram[OBJECT_Y_FRACTION + i] / 256.0;
+    object.lines = static_cast<int8_t>(ram[OBJECT_LINES + i]);
+    object.visible &= ram[OBJECT_LINES + i] != LINES_HIDDEN;
+  }
+  if (explosion) {
+    object.lines += explosion - EXPLOSION_START;
+    object.dissolved = static_cast<double>(EXPLOSION_START - explosion) /
+                       (EXPLOSION_START - EXPLOSION_DUST + 1);
+  }
+  object.shape = ram[OBJECT_SHAPE + i] & 15;
+  object.color = ram[OBJECT_COLOR + i] & 15;
+  return object;
 }
 
 /** Random but fixed number from -1 to 1 for a vertex */
@@ -82,15 +158,35 @@ RiftFrame read_rift_frame(c64_t const& sys)
 {
   uint8_t const* ram = sys.ram;
   RiftFrame frame;
-  frame.camera.x = word(ram, CAMERA_X) / 256.0;
-  frame.camera.y = word(ram, CAMERA_Y) / 256.0;
-  frame.camera.heading = ram[CAMERA_HEADING] * std::numbers::pi / 128;
-  frame.camera.height = ram[CAMERA_HEIGHT];
-  frame.camera.tilt = static_cast<int8_t>(ram[TILT]);
+  RiftCamera& camera = frame.view.camera;
+  camera.x = word(ram, CAMERA_X) / 256.0;
+  camera.y = word(ram, CAMERA_Y) / 256.0;
+  camera.heading = ram[CAMERA_HEADING] * std::numbers::pi / 128;
+  camera.height = ram[CAMERA_HEIGHT];
+  camera.tilt = (static_cast<int8_t>(ram[TILT_TABLE + 15]) +
+                 static_cast<int8_t>(ram[TILT_TABLE + 16])) /
+                2.0;
   // The table has a step for every 8 of 96 units
-  frame.camera.roll = static_cast<int16_t>(word(ram, TILT_SLOPE)) / 256.0 * 12;
+  camera.roll = static_cast<int16_t>(word(ram, TILT_SLOPE)) / 256.0 * 12;
   frame.ridge_color = ram[SCREEN + VIEW_ROW * 40] >> 4;
   frame.ground_color = sys.color_ram[VIEW_ROW * 40] & 15;
+
+  auto& objects = frame.view.objects;
+  for (int i = 0; i < RiftView::GAME_OBJECTS; ++i) {
+    objects[static_cast<size_t>(i)] = read_object(ram, i);
+  }
+  // The game only knows the hulk that is next to the rover
+  for (int i = 0; i <= std::min<int>(ram[HULK_LAST], 7); ++i) {
+    RiftObject& hulk = objects[static_cast<size_t>(RiftView::GAME_OBJECTS + i)];
+    hulk.x = ram[HULK_X + i];
+    hulk.y = ram[HULK_Y + i];
+    hulk.shape = 8 + i;
+    hulk.color = ram[HULK_COLOR + i] & 15;
+    bool const active = ram[OBJECT_ACTIVE + 2] && ram[OBJECT_X + 2] == ram[HULK_X + i] &&
+                        ram[OBJECT_Y + 2] == ram[HULK_Y + i];
+    hulk.visible = ram[HULK_EXISTS + i] && !active;
+  }
+  frame.robot_sprites = ram[SPRITE_2_POINTER] == 0x15;
   return frame;
 }
 
@@ -101,8 +197,6 @@ uint8_t rift_sky_color(uint8_t const* ram)
 
 void rift_matrix(RiftCamera const& camera, float matrix[16])
 {
-  constexpr double NEAR = 0.03;
-  constexpr double FAR = 40;
   double const s = std::sin(camera.heading);
   double const c = std::cos(camera.heading);
 
@@ -123,19 +217,72 @@ void rift_matrix(RiftCamera const& camera, float matrix[16])
   }
 }
 
-RiftCamera RiftMotion::update(RiftFrame const& frame, double time)
+bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite& sprite)
+{
+  constexpr double MIN_DEPTH = 0.05;
+  constexpr double MAX_SIZE = 62; // all pixels of the shape are shown
+  constexpr double WINDOW_LINES = 48;
+  constexpr double WINDOW_COLUMNS = 40;
+
+  double const dx = object.x - camera.x;
+  double const dy = object.y - camera.y;
+  double const s = std::sin(camera.heading);
+  double const c = std::cos(camera.heading);
+  double const depth = dx * s + dy * c;
+  if (depth < MIN_DEPTH) {
+    return false;
+  }
+  double const ratio = (dx * c - dy * s) / depth;
+
+  // The game has this as table, $5A3B
+  double size = 50 / (std::hypot(dx, dy) + 0.25);
+  double lines = camera.tilt + camera.roll * ratio + object.lines;
+  double nearer = 1; // moves the picture to the camera for the depth test
+  switch (object.kind) {
+  case RiftObject::Kind::HULK:
+    // Stands on the ground, a bit lower as legs are in front of the center
+    lines += 96 * (HULK_HEIGHT - camera.height) / CELL_HEIGHT / depth - std::min(size / 10, 3.0);
+    nearer = 0.8;
+    break;
+  case RiftObject::Kind::SAUCER:
+    // Always at the height of the camera, the distance to the horizon is that
+    // of its size
+    lines += std::min(size, 124.0) / 2 + 1;
+    nearer = 0.95;
+    break;
+  case RiftObject::Kind::ROBOT:
+    size /= 2;
+    nearer = 0.5;
+    break;
+  }
+
+  double const scale = std::min(size, MAX_SIZE) / MAX_SIZE;
+  double const x = 48 * ratio / WINDOW_COLUMNS;
+  double const half_width = scale * SHAPE_WIDTH / 2 / WINDOW_COLUMNS;
+  sprite.left = static_cast<float>(x - half_width);
+  sprite.right = static_cast<float>(x + half_width);
+  sprite.bottom = static_cast<float>(lines / WINDOW_LINES);
+  sprite.top = static_cast<float>((lines + scale * SHAPE_HEIGHT) / WINDOW_LINES);
+  sprite.z = static_cast<float>((FAR + NEAR) / (FAR - NEAR) -
+                                2 * FAR * NEAR / (FAR - NEAR) / (depth * nearer));
+  sprite.depth = static_cast<float>(depth);
+  return true;
+}
+
+RiftView RiftMotion::update(RiftFrame const& frame, double time)
 {
   constexpr double MAX_DURATION = 0.4;
   constexpr double MAX_STEP = 2; // cells, anything else is a new place
 
   if (frame.serial != m_serial) {
-    bool const jump = m_serial == 0 || std::abs(frame.camera.x - m_to.x) > MAX_STEP ||
-                      std::abs(frame.camera.y - m_to.y) > MAX_STEP;
+    RiftCamera const& camera = frame.view.camera;
+    bool const jump = m_serial == 0 || std::abs(camera.x - m_to.camera.x) > MAX_STEP ||
+                      std::abs(camera.y - m_to.camera.y) > MAX_STEP;
     // Take as long as the game took for its last picture, and a bit more to not
     // stop when the next one is late
     m_duration = std::min((frame.time - m_frame_time) * 1.1, MAX_DURATION);
-    m_from = jump ? frame.camera : m_shown;
-    m_to = frame.camera;
+    m_from = jump ? frame.view : m_shown;
+    m_to = frame.view;
     m_start_time = time;
     m_frame_time = frame.time;
     m_serial = frame.serial;

@@ -14,7 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(koronis_core STATIC
   src/chips.c src/d64.cpp src/drive.cpp src/machine.cpp src/rift.cpp
-  src/trace.cpp)
+  src/shapes.cpp src/trace.cpp)
 target_include_directories(koronis_core PUBLIC src)
 target_include_directories(koronis_core SYSTEM PUBLIC third_party/chips)
 target_compile_options(koronis_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)

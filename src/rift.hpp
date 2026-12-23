@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -28,11 +29,36 @@ struct RiftCamera
   double roll = 0;    // additional lines per side/depth
 };
 
+/** Robot, saucer or hulk */
+struct RiftObject
+{
+  enum class Kind { ROBOT, SAUCER, HULK };
+
+  bool visible = false;
+  Kind kind = Kind::HULK;
+  double x = 0; // cells
+  double y = 0;
+  double lines = 0; // moved up on the screen
+  int shape = 0;
+  uint8_t color = 0; // C64 color
+  double dissolved = 0; // part of the pixels lost in an explosion
+};
+
+/** What there is to see */
+struct RiftView
+{
+  static constexpr int GAME_OBJECTS = 4; // the others are hulks further away
+
+  RiftCamera camera;
+  std::array<RiftObject, GAME_OBJECTS + 8> objects;
+};
+
 struct RiftFrame
 {
   unsigned serial = 0; // counts the pictures, 0 is none
   double time = 0;     // when it became visible
-  RiftCamera camera;
+  RiftView view;
+  bool robot_sprites = false; // sprites 1 and 2 are the robot, not shots
   uint8_t ground_color = 0; // C64 colors
   uint8_t ridge_color = 0;  // also distant mountains
 };
@@ -48,12 +74,23 @@ uint8_t rift_sky_color(uint8_t const* ram);
     projection as the game */
 void rift_matrix(RiftCamera const& camera, float matrix[16]);
 
-/** Moves the camera smoothly from one of the game's pictures to the next */
+/** Where the picture of an object is, in normalized device coordinates */
+struct RiftSprite
+{
+  float left, right, bottom, top;
+  float z;     // for the depth test
+  float depth; // cells
+};
+
+/** Returns false if the object is not in front of the camera */
+bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite& sprite);
+
+/** Moves camera and objects smoothly from one of the game's pictures to the next */
 class RiftMotion
 {
 public:
-  /** Camera for the given time, frame is the latest picture of the game */
-  RiftCamera update(RiftFrame const& frame, double time);
+  /** View for the given time, frame is the latest picture of the game */
+  RiftView update(RiftFrame const& frame, double time);
   void reset() { m_serial = 0; }
 
 private:
@@ -61,9 +98,9 @@ private:
   double m_start_time = 0;
   double m_duration = 0;
   double m_frame_time = 0;
-  RiftCamera m_from;
-  RiftCamera m_to;
-  RiftCamera m_shown;
+  RiftView m_from;
+  RiftView m_to;
+  RiftView m_shown;
 };
 
 /** Mesh of a whole rift */

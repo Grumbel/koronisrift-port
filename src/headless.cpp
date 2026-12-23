@@ -64,11 +64,11 @@ void write_gl_ppm(Machine const& machine, std::string const& path)
     throw std::runtime_error(SDL_GetError());
   }
   static GlOutput output;
-  std::optional<RiftCamera> camera;
+  std::optional<RiftView> view;
   if (machine.in_rift()) {
-    camera = machine.rift_frame().camera;
+    view = machine.rift_frame().view;
   }
-  output.renderer.draw(machine, camera, GlOutput::WIDTH, GlOutput::HEIGHT);
+  output.renderer.draw(machine, view, GlOutput::WIDTH, GlOutput::HEIGHT);
 
   constexpr size_t ROW = static_cast<size_t>(GlOutput::WIDTH) * 3;
   std::vector<char> pixels(ROW * GlOutput::HEIGHT);

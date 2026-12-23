@@ -353,11 +353,11 @@ void App::draw(double elapsed)
   double const error = m_machine.time() - m_clock;
   m_clock += std::abs(error) > 0.1 ? error : error * 0.1;
 
-  std::optional<RiftCamera> camera;
+  std::optional<RiftView> view;
   if (m_machine.in_rift()) {
-    RiftCamera const smooth = m_motion.update(m_machine.rift_frame(), m_clock);
+    RiftView const smooth = m_motion.update(m_machine.rift_frame(), m_clock);
     if (!m_original) {
-      camera = smooth;
+      view = smooth;
     }
   } else {
     m_motion.reset();
@@ -366,7 +366,7 @@ void App::draw(double elapsed)
   int width = 0;
   int height = 0;
   SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
-  m_renderer.draw(m_machine, camera, width, height);
+  m_renderer.draw(m_machine, view, width, height);
   SDL_GL_SwapWindow(m_window.get());
 }
 

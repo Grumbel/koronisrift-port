@@ -2,6 +2,7 @@
 
 // Tests projection, camera motion and mesh with made up data
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "rift.hpp"
+#include "shapes.hpp"
 
 #define CHECK(expr)                                                   \
   do {                                                                \
@@ -69,25 +71,71 @@ int main()
   RiftFrame frame;
   frame.serial = 1;
   frame.time = 10;
-  frame.camera.x = 70;
-  frame.camera.heading = 2 * std::numbers::pi * 250 / 256;
-  CHECK(near(motion.update(frame, 10).x, 70));
+  frame.view.camera.x = 70;
+  frame.view.camera.heading = 2 * std::numbers::pi * 250 / 256;
+  CHECK(near(motion.update(frame, 10).camera.x, 70));
   frame.serial = 2;
   frame.time = 10.2;
-  frame.camera.x = 70.5;
-  frame.camera.heading = 2 * std::numbers::pi * 6 / 256;
-  CHECK(near(motion.update(frame, 10.2).x, 70));
-  RiftCamera const half = motion.update(frame, 10.2 + 0.11);
+  frame.view.camera.x = 70.5;
+  frame.view.camera.heading = 2 * std::numbers::pi * 6 / 256;
+  CHECK(near(motion.update(frame, 10.2).camera.x, 70));
+  RiftCamera const half = motion.update(frame, 10.2 + 0.11).camera;
   CHECK(near(half.x, 70.25));
   CHECK(near(std::remainder(half.heading, 2 * std::numbers::pi), 0)); // the short way
   frame.serial = 3;
   frame.time = 10.31;
-  frame.camera.x = 71;
-  CHECK(near(motion.update(frame, 10.31).x, 70.25));
-  CHECK(near(motion.update(frame, 12).x, 71));
+  frame.view.camera.x = 71;
+  CHECK(near(motion.update(frame, 10.31).camera.x, 70.25));
+  CHECK(near(motion.update(frame, 12).camera.x, 71));
   frame.serial = 4;
-  frame.camera.x = 100; // a new place is not a motion
-  CHECK(near(motion.update(frame, 12).x, 100));
+  frame.view.camera.x = 100; // a new place is not a motion
+  CHECK(near(motion.update(frame, 12).camera.x, 100));
+
+  // Objects move with the picture, unless it is another one
+  RiftObject& object = frame.view.objects[0];
+  object = {true, RiftObject::Kind::SAUCER, 100, 40, 60, 3, 6};
+  frame.serial = 5;
+  frame.time = 20;
+  CHECK(near(motion.update(frame, 20).objects[0].x, 100));
+  object.x = 100.5;
+  object.lines = 40;
+  frame.serial = 6;
+  frame.time = 20.2;
+  motion.update(frame, 20.2);
+  RiftObject const moving = motion.update(frame, 20.2 + 0.11).objects[0];
+  CHECK(near(moving.x, 100.25) && near(moving.lines, 50));
+  object.x = 104;
+  frame.serial = 7;
+  CHECK(near(motion.update(frame, 20.4).objects[0].x, 104));
+
+  // Hulk: size of the game's table, bottom three lines below its cell
+  RiftCamera level;
+  level.x = 70;
+  level.y = 35;
+  level.height = 40;
+  RiftObject hulk{true, RiftObject::Kind::HULK, 70, 36, 0, 8, 2};
+  RiftSprite sprite;
+  CHECK(rift_sprite(level, hulk, sprite));
+  CHECK(near((sprite.top - sprite.bottom) * 48, 42 * 40 / 62.0));
+  CHECK(near((sprite.right - sprite.left) * 40, 24 * 40 / 62.0));
+  CHECK(near(sprite.bottom * 48, 96 * (32 - 40) / 128.0 - 3));
+  CHECK(near(sprite.left, -sprite.right));
+  hulk.y = 34;
+  CHECK(!rift_sprite(level, hulk, sprite));
+
+  // Shape: a run, three single pixels, broken data ends somewhere
+  std::vector<uint8_t> packed(0x10000);
+  packed[0x36b7 + 8 * 2 + 1] = 0x50;
+  packed[0x5000] = 2;
+  packed[0x5002] = 4 << 2 | 2;            // five pixels of color 2
+  packed[0x5001] = 0x80 | 1 << 4 | 3 << 2; // 1, 3, 0
+  Shape shape = read_shape(packed.data(), 8);
+  CHECK(shape[0] == 2 && shape[4] == 2 && shape[5] == 1 && shape[6] == 3 && shape[7] == 0);
+  CHECK(shape.back() == 0);
+  std::fill(packed.begin() + 0x5000, packed.begin() + 0x5100, 0x7f);
+  shape = read_shape(packed.data(), 8);
+  CHECK(shape.back() == 3);
+  CHECK(smooth_shape(shape).size() == SHAPE_WIDTH * SHAPE_SCALE_X * SHAPE_HEIGHT * SHAPE_SCALE_Y * 4);
 
   // Mesh: same corners as the game's grid, mountains around the map
   std::vector<uint8_t> ram(0x10000);

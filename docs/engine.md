@@ -111,6 +111,42 @@ of a ridge line, and raises it. Copies after 8, 20 and 42 edges at `$CF00`,
 `$CF50` and `$CFA0` are the skylines of three distances. The filler uses only the
 last copy and the final line: ground, distant mountains and sky.
 
+## Objects
+
+Four objects have one byte each in these tables: 0 and 1 are saucers, 2 is the
+hulk next to the rover, 3 the robot that loots it.
+
+| Table             | Content                                                 |
+|-------------------|---------------------------------------------------------|
+| `$F908`           | 1 if it exists                                          |
+| `$F90C`           | Color                                                   |
+| `$F911`           | Shape, 0 to 15                                          |
+| `$F915`, `$F919`  | X, 1/256 cells and cell. Hulks use only the cell        |
+| `$F91D`, `$F921`  | Y                                                       |
+| `$F925`, `$F929`  | X and Y on the screen, bottom center                    |
+| `$F92D`           | Size, 62 and more is the full shape                     |
+| `$F977`           | Explosion, counts down from `$28`. The object sinks and falls apart, below `$1E` there is only debris |
+| `$F97F`           | Lines above the usual position. A saucer at `$3C` is hidden |
+
+`size = 50 / (distance + 0.25)`, from the table at `$5A3B`. The bottom of a hulk
+is 3 lines below the vertex of its cell, that of a saucer `size / 2 + 1` lines
+above the horizon, that of the robot is at the horizon plus `$F97F`. The robot
+has half the size.
+
+`$36B7` has the addresses of the 16 shapes: 0 and 1 robot, 2 to 7 saucers, 8 to
+15 the eight hulks of the rift, with colors at `$7802`. A shape is 24x42 pixels
+from the bottom left to the top right, each 4 pixels of the screen wide. The
+first byte is the length, the packed bytes follow in reverse order:
+
+- `1xaabbcc`: three pixels
+- `0nnnnnaa`: n + 1 pixels of color a
+
+Colors are 0 transparent, 1 black, 2 color of the object, 3 white. `$3604`
+unpacks a shape, `$2591` scales it to sprites by leaving out rows and columns,
+and pixels below the skyline of the object's distance (`$2584`, `$F945`). Sprites
+3 to 6 are an object of any size. If there are two, the other one is sprite 7,
+or 1 and 2 for the robot, and limited to size 30.
+
 ## New landscape
 
 `src/rift.cpp` reads the camera when the main loop has finished a picture
@@ -119,12 +155,12 @@ pictures the camera is interpolated, so the new view is up to one picture of
 the game behind.
 
 The view is 320x96 pixels at 32, 84 of the 392x272 picture. The emulated
-VIC-II marks which sprite a pixel is from. On top of the new landscape are
-drawn:
+VIC-II marks which sprite a pixel is from. Landscape and objects are drawn new,
+on top of them from the original picture:
 
-- Sprite 0, the crosshair, and sprite 1, the dot on the radar, unchanged.
-- The other sprites, objects in the world, turned with the camera.
-- All pixels that have none of the three colors of the landscape.
+- Sprite 0, the crosshair, and sprites 1 and 2, shots. If `$FF8C` is `$15` they
+  are the robot instead and left out.
+- All pixels that have none of the three colors of the landscape, like debris.
 
 Sky, ground and ridge colors are taken from the game: `$FF8B` (`$FF6C` while
 `$FF6A` counts down a flash), color RAM and screen RAM of the view.

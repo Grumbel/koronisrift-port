@@ -7,17 +7,19 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <epoxy/gl.h>
 
 namespace {
 
 constexpr float VIEW_DISTANCE = 20; // cells
+constexpr float FOG_START = 6;
 constexpr int INDICES_PER_CHUNK = (Landscape::CHUNK * Landscape::DETAIL) *
                                   (Landscape::CHUNK * Landscape::DETAIL) * 6;
 
-// The C64 picture. In the overlay pass only what is not landscape: sprites, and
-// anything that does not have one of the three colors of the landscape.
+// The C64 picture. In the overlay pass only what is not drawn new: crosshair and
+// shots, and anything that does not have one of the three colors of the landscape.
 constexpr char PICTURE_VERTEX[] = R"(#version 330 core
 out vec2 uv;
 void main()
@@ -33,12 +35,14 @@ uniform vec3 palette[16];
 uniform vec4 area;          // x, y, width, height in the picture
 uniform bool overlay;
 uniform uvec3 landscape;    // colors
+uniform bool robot;          // sprites 1 and 2 are the robot
 uniform float yaw;          // how far the camera has turned past the picture
 uniform vec2 tilt;          // lines, lines per side/depth
 in vec2 uv;
 out vec4 color;
 
-const uint FIRST_OBJECT = 3u; // tags: 0 no sprite, 1 crosshair, 2 instruments
+// Tags: 0 no sprite, 1 crosshair, 2 and 3 shots or robot, others saucers and hulks
+const uint SHOT = 3u;
 
 uint fetch(vec2 pos)
 {
@@ -58,15 +62,16 @@ void main()
 
   uint pixel = fetch(pos);
   uint tag = pixel >> 4;
-  if (tag == 0u ? all(notEqual(uvec3(pixel), landscape)) : tag < FIRST_OBJECT) {
+  bool shot = tag == 2u && !robot;
+  if (tag == 0u ? all(notEqual(uvec3(pixel), landscape)) : tag == 1u || shot) {
     color = vec4(palette[pixel & 15u], 1.0);
     return;
   }
 
-  // Objects are as old as the picture, turn them with the camera
+  // This shot is as old as the picture, turn it with the camera
   float ratio = tan(atan((pos.x - 160.0) / 192.0) + yaw);
   pixel = fetch(vec2(160.0 + ratio * 192.0, pos.y + tilt.x + tilt.y * ratio));
-  if (pixel >> 4 < FIRST_OBJECT) {
+  if (robot || pixel >> 4 != SHOT) {
     discard;
   }
   color = vec4(palette[pixel & 15u], 1.0);
@@ -94,6 +99,7 @@ uniform vec3 ground;
 uniform vec3 ridge;
 uniform vec3 sky;
 uniform float view_distance;
+uniform float fog_start;
 uniform vec2 origin;
 in vec3 position;
 in float depth;
@@ -115,7 +121,41 @@ void main()
   outline *= 1.0 - smoothstep(0.1, 0.4, max(width.x, width.y));
   shade = mix(shade, ridge, outline);
 
-  color = vec4(mix(shade, sky, smoothstep(6.0, view_distance, depth)), 1.0);
+  color = vec4(mix(shade, sky, smoothstep(fog_start, view_distance, depth)), 1.0);
+}
+)";
+
+constexpr char OBJECT_VERTEX[] = R"(#version 330 core
+uniform vec4 area;          // left, bottom, right, top
+uniform float z;
+out vec2 uv;
+void main()
+{
+  uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  gl_Position = vec4(mix(area.xy, area.zw, uv), z, 1.0);
+}
+)";
+
+constexpr char OBJECT_FRAGMENT[] = R"(#version 330 core
+uniform sampler2DArray shapes; // coverage with black, object color, white, any
+uniform float shape;
+uniform vec3 black;
+uniform vec3 object;
+uniform vec3 white;
+uniform vec3 sky;
+uniform float fog;
+uniform float dissolved;
+in vec2 uv;
+out vec4 color;             // premultiplied
+void main()
+{
+  vec2 pixel = floor(uv * vec2(24.0, 42.0)); // of the original
+  if (fract(sin(dot(pixel, vec2(12.9898, 78.233))) * 43758.5453) < dissolved) {
+    discard;
+  }
+  vec4 part = texture(shapes, vec3(uv, shape));
+  vec3 shade = part.r * black + part.g * object + part.b * white;
+  color = vec4(mix(shade, sky * part.a, fog), part.a);
 }
 )";
 
@@ -172,6 +212,19 @@ Renderer::Renderer()
   m_picture_program = link(PICTURE_VERTEX, PICTURE_FRAGMENT);
   m_landscape_program = link(LANDSCAPE_VERTEX, LANDSCAPE_FRAGMENT);
 
+  m_object_program = link(OBJECT_VERTEX, OBJECT_FRAGMENT);
+
+  glGenTextures(1, &m_shape_texture);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
+  glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, SHAPE_WIDTH * SHAPE_SCALE_X,
+               SHAPE_HEIGHT * SHAPE_SCALE_Y, SHAPE_COUNT, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  m_shapes.fill(Shape{});
+  m_shapes[0][0] = 0xff; // not a color, fills the texture at the first use
+
   glGenTextures(1, &m_picture);
   glBindTexture(GL_TEXTURE_2D, m_picture);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -216,6 +269,8 @@ Renderer::~Renderer()
   glDeleteVertexArrays(1, &m_vao);
   glDeleteVertexArrays(1, &m_empty_vao);
   glDeleteTextures(1, &m_picture);
+  glDeleteTextures(1, &m_shape_texture);
+  glDeleteProgram(m_object_program);
   glDeleteProgram(m_landscape_program);
   glDeleteProgram(m_picture_program);
 }
@@ -228,6 +283,73 @@ void Renderer::update_mesh(uint8_t const* ram)
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
                  heights.data(), GL_STATIC_DRAW);
   }
+}
+
+void Renderer::update_shapes(uint8_t const* ram)
+{
+  std::array<Shape, SHAPE_COUNT> shapes;
+  for (int i = 0; i < SHAPE_COUNT; ++i) {
+    shapes[static_cast<size_t>(i)] = read_shape(ram, i);
+  }
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
+  if (shapes == m_shapes) {
+    return;
+  }
+  for (int i = 0; i < SHAPE_COUNT; ++i) {
+    auto const image = smooth_shape(shapes[static_cast<size_t>(i)]);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, SHAPE_WIDTH * SHAPE_SCALE_X,
+                    SHAPE_HEIGHT * SHAPE_SCALE_Y, 1, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+  }
+  glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+  m_shapes = shapes;
+}
+
+void Renderer::draw_objects(Machine const& machine, RiftView const& view)
+{
+  std::vector<std::pair<RiftSprite, RiftObject const*>> sprites;
+  for (RiftObject const& object : view.objects) {
+    RiftSprite sprite;
+    if (object.visible && rift_sprite(view.camera, object, sprite) &&
+        sprite.depth < VIEW_DISTANCE) {
+      sprites.emplace_back(sprite, &object);
+    }
+  }
+  std::sort(sprites.begin(), sprites.end(),
+            [](auto const& a, auto const& b) { return a.first.depth > b.first.depth; });
+
+  unsigned const program = m_object_program;
+  auto const set_color = [&](char const* name, int color) {
+    glUniform3fv(glGetUniformLocation(program, name), 1,
+                 to_rgb(machine.palette()[color]).data());
+  };
+  glUseProgram(program);
+  update_shapes(machine.sys().ram);
+  glUniform1i(glGetUniformLocation(program, "shapes"), 0);
+  set_color("black", 0);
+  set_color("white", 1);
+  set_color("sky", rift_sky_color(machine.sys().ram));
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_FALSE);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glBindVertexArray(m_empty_vao);
+  for (auto const& [sprite, object] : sprites) {
+    float const t = std::clamp((sprite.depth - FOG_START) / (VIEW_DISTANCE - FOG_START), 0.0f,
+                               1.0f);
+    glUniform4f(glGetUniformLocation(program, "area"), sprite.left, sprite.bottom, sprite.right,
+                sprite.top);
+    glUniform1f(glGetUniformLocation(program, "z"), sprite.z);
+    glUniform1f(glGetUniformLocation(program, "shape"), static_cast<float>(object->shape));
+    glUniform1f(glGetUniformLocation(program, "fog"), t * t * (3 - 2 * t)); // smoothstep
+    glUniform1f(glGetUniformLocation(program, "dissolved"),
+                static_cast<float>(object->dissolved));
+    set_color("object", object->color);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_DEPTH_TEST);
 }
 
 void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
@@ -256,6 +378,7 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
   glUniform3fv(glGetUniformLocation(program, "ground"), 1, ground.data());
   glUniform3fv(glGetUniformLocation(program, "ridge"), 1, ridge.data());
   glUniform1f(glGetUniformLocation(program, "view_distance"), VIEW_DISTANCE);
+  glUniform1f(glGetUniformLocation(program, "fog_start"), FOG_START);
 
   glBindVertexArray(m_vao);
   for (int y = 0; y < Landscape::CHUNKS_Y; ++y) {
@@ -275,7 +398,7 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
   glDisable(GL_DEPTH_TEST);
 }
 
-void Renderer::draw(Machine const& machine, std::optional<RiftCamera> const& camera, int width,
+void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view, int width,
                     int height)
 {
   int const picture_width = machine.width();
@@ -324,22 +447,27 @@ void Renderer::draw(Machine const& machine, std::optional<RiftCamera> const& cam
   glBindVertexArray(m_empty_vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-  if (camera) {
+  if (view) {
+    RiftCamera const& camera = view->camera;
     set_area(VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT);
     glEnable(GL_SCISSOR_TEST);
-    draw_landscape(machine, *camera);
+    draw_landscape(machine, camera);
+    draw_objects(machine, *view);
 
     RiftFrame const& frame = machine.rift_frame();
+    RiftCamera const& picture_camera = frame.view.camera;
+    glBindTexture(GL_TEXTURE_2D, m_picture);
     glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "robot"), frame.robot_sprites);
     glUniform1i(glGetUniformLocation(program, "overlay"), 1);
     glUniform3ui(glGetUniformLocation(program, "landscape"),
                  rift_sky_color(machine.sys().ram), frame.ground_color, frame.ridge_color);
     glUniform1f(glGetUniformLocation(program, "yaw"),
-                static_cast<float>(std::remainder(camera->heading - frame.camera.heading,
+                static_cast<float>(std::remainder(camera.heading - picture_camera.heading,
                                                   2 * 3.14159265358979)));
     glUniform2f(glGetUniformLocation(program, "tilt"),
-                static_cast<float>(camera->tilt - frame.camera.tilt),
-                static_cast<float>(camera->roll - frame.camera.roll));
+                static_cast<float>(camera.tilt - picture_camera.tilt),
+                static_cast<float>(camera.roll - picture_camera.roll));
     glBindVertexArray(m_empty_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisable(GL_SCISSOR_TEST);
