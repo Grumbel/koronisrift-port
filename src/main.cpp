@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <tuple>
+#include <utility>
+#include <vector>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -43,7 +46,9 @@ constexpr char USAGE[] =
   "\n"
   "Keys: Cursor keys and Ctrl are the joystick, Escape is RUN/STOP, other keys\n"
   "are typed. F2: switch between new and original graphics, Tab: fast forward,\n"
-  "F9: swap joystick port, F11: fullscreen\n";
+  "F9: swap joystick port, F11: fullscreen\n"
+  "Gamepad: left stick drives, right stick aims, A shoots, D-pad and X use the\n"
+  "buttons, Start: pause, Back: like F2\n";
 
 struct Options
 {
@@ -163,21 +168,36 @@ uint8_t joystick_bit(SDL_Keycode key)
   }
 }
 
-uint8_t gamepad_state(SDL_Gamepad* pad)
+/** Stick as a vector with length 0 to 1, without the inaccuracy around the center */
+std::pair<float, float> stick(SDL_Gamepad* pad, SDL_GamepadAxis x_axis, SDL_GamepadAxis y_axis)
 {
-  if (!pad) {
-    return 0;
+  constexpr float DEADZONE = 0.2f;
+  float const x = static_cast<float>(SDL_GetGamepadAxis(pad, x_axis)) / 32767.0f;
+  float const y = static_cast<float>(SDL_GetGamepadAxis(pad, y_axis)) / -32767.0f;
+  float const length = std::hypot(x, y);
+  if (length < DEADZONE) {
+    return {0.0f, 0.0f};
   }
-  constexpr int DEADZONE = 12000;
-  int const x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-  int const y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+  float const scale = std::min((length - DEADZONE) / (0.95f - DEADZONE), 1.0f) / length;
+  return {x * scale, y * scale};
+}
+
+PadState gamepad_state(SDL_Gamepad* pad)
+{
+  PadState state;
+  constexpr int TRIGGER = 8000;
   auto const button = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
-  uint8_t state = 0;
-  if (y < -DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_UP)) { state |= C64_JOYSTICK_UP; }
-  if (y > DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) { state |= C64_JOYSTICK_DOWN; }
-  if (x < -DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) { state |= C64_JOYSTICK_LEFT; }
-  if (x > DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) { state |= C64_JOYSTICK_RIGHT; }
-  if (button(SDL_GAMEPAD_BUTTON_SOUTH)) { state |= C64_JOYSTICK_BTN; }
+  std::tie(state.move_x, state.move_y) =
+    stick(pad, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY);
+  std::tie(state.aim_x, state.aim_y) =
+    stick(pad, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY);
+  state.up = button(SDL_GAMEPAD_BUTTON_DPAD_UP);
+  state.down = button(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  state.left = button(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+  state.right = button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+  state.fire = button(SDL_GAMEPAD_BUTTON_SOUTH) || button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) ||
+               SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER;
+  state.action = button(SDL_GAMEPAD_BUTTON_WEST);
   return state;
 }
 
@@ -207,7 +227,7 @@ private:
   Renderer m_renderer;
   RiftMotion m_motion;
   double m_clock = 0; // emulated time as shown
-  Handle<SDL_Gamepad> m_gamepad;
+  std::vector<Handle<SDL_Gamepad>> m_gamepads;
 };
 
 std::string default_save_dir()
@@ -290,6 +310,9 @@ void App::handle_event(SDL_Event const& event)
         }
       } else if (uint8_t const bit = joystick_bit(key)) {
         m_keys = static_cast<uint8_t>(down ? m_keys | bit : m_keys & ~bit);
+        if (bit != C64_JOYSTICK_BTN) {
+          m_machine.release_pad();
+        }
       } else if (int const c64_key = translate_key(key)) {
         if (down) {
           m_machine.key_down(c64_key);
@@ -301,21 +324,28 @@ void App::handle_event(SDL_Event const& event)
     }
 
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
       if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-        m_original = !m_original;
+        m_original ^= event.gbutton.down;
+      } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
+        if (event.gbutton.down) {
+          m_machine.key_down(C64_KEY_SPACE);
+        } else {
+          m_machine.key_up(C64_KEY_SPACE);
+        }
       }
       break;
 
     case SDL_EVENT_GAMEPAD_ADDED:
-      if (!m_gamepad) {
-        m_gamepad.reset(SDL_OpenGamepad(event.gdevice.which));
+      if (SDL_Gamepad* const pad = SDL_OpenGamepad(event.gdevice.which)) {
+        m_gamepads.emplace_back(pad);
       }
       break;
 
     case SDL_EVENT_GAMEPAD_REMOVED:
-      if (m_gamepad && SDL_GetGamepadID(m_gamepad.get()) == event.gdevice.which) {
-        m_gamepad.reset();
-      }
+      std::erase_if(m_gamepads, [&](auto const& pad) {
+        return SDL_GetGamepadID(pad.get()) == event.gdevice.which;
+      });
       break;
 
     default:
@@ -325,7 +355,15 @@ void App::handle_event(SDL_Event const& event)
 
 void App::update(double elapsed)
 {
-  uint8_t const joy = m_keys | gamepad_state(m_gamepad.get());
+  // Any gamepad can be used, but not two at once
+  PadState pad;
+  for (auto const& gamepad : m_gamepads) {
+    pad = gamepad_state(gamepad.get());
+    if (!pad.idle()) {
+      break;
+    }
+  }
+  uint8_t const joy = m_keys | m_machine.set_pad(pad);
   m_machine.joystick(m_port2 ? 0 : joy, m_port2 ? joy : 0);
 
   if (m_warp) {

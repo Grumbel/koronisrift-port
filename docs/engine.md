@@ -147,6 +147,28 @@ and pixels below the skyline of the object's distance (`$2584`, `$F945`). Sprite
 3 to 6 are an object of any size. If there are two, the other one is sprite 7,
 or 1 and 2 for the robot, and limited to size 30.
 
+## Controls
+
+The interrupt reads the joystick to `$FEBA`, 0 is pressed. `$FEE7` is what it
+controls:
+
+- 0: the crosshair at `$FEE1` (`$30` to `$D0`) and `$FEE2` (`$05` to `$5B`)
+- `$80`: the 2 to 4 buttons below the view, `$FEE8` is the selected one. They are
+  missing while `$FF21` is negative, that is during an attack
+- 1: the 6 modules, `$FEE9`
+
+The rover only moves in mode 0. `$1BAC` turns it (`$FE92`) if the crosshair is
+left of `$40` or right of `$C0`, starts it (`$FE8D`) above `$59` and stops it
+below `$14`. `$6314` aims on its own with the right module, by changing `$FEBA`
+while the joystick is not used.
+
+`src/rift_controls.cpp` replaces this for gamepads: it sets turn and speed at
+`$1BE2`, and moves the crosshair at `$22EF`. For a button it presses fire in the
+mode of that button, but only for the one call of `$410A` that handles fire.
+It is only used once the main loop has drawn a frame (`$0890`) and until the ship
+sets up its buttons at `$6F8C`. The flag `$FFCA` for being in the ship is set a
+bit later, so it is not enough to not disturb the menu.
+
 ## New landscape
 
 `src/rift.cpp` reads the camera when the main loop has finished a picture

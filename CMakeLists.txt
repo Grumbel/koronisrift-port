@@ -14,7 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(koronis_core STATIC
   src/chips.c src/d64.cpp src/drive.cpp src/machine.cpp src/rift.cpp
-  src/shapes.cpp src/trace.cpp)
+  src/rift_controls.cpp src/shapes.cpp src/trace.cpp)
 target_include_directories(koronis_core PUBLIC src)
 target_include_directories(koronis_core SYSTEM PUBLIC third_party/chips)
 target_compile_options(koronis_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
@@ -42,3 +42,6 @@ add_test(NAME drive COMMAND test_drive)
 add_executable(test_rift tests/test_rift.cpp)
 target_link_libraries(test_rift PRIVATE koronis_core)
 add_test(NAME rift COMMAND test_rift)
+add_executable(test_controls tests/test_controls.cpp)
+target_link_libraries(test_controls PRIVATE koronis_core)
+add_test(NAME controls COMMAND test_controls)

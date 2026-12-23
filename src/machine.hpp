@@ -9,6 +9,7 @@
 #include "chips.h"
 #include "drive.hpp"
 #include "rift.hpp"
+#include "rift_controls.hpp"
 #include "trace.hpp"
 
 struct Roms
@@ -58,6 +59,12 @@ public:
   void key_up(int key) { c64_key_up(m_sys.get(), key); }
   void joystick(uint8_t port1, uint8_t port2) { c64_joystick(m_sys.get(), port1, port2); }
 
+  /** Set the gamepad, returns what it presses on the joystick */
+  uint8_t set_pad(PadState const& pad) { return m_controls.set_pad(pad, m_sys->ram); }
+
+  /** Steer with the joystick again */
+  void release_pad() { m_controls.release(); }
+
   /** Answer the crack intro, documentation and trainer pages */
   void skip_intro();
 
@@ -91,6 +98,7 @@ private:
   AudioCallback m_audio;
   std::unique_ptr<c64_t> m_sys;
   Trace* m_trace = nullptr;
+  RiftControls m_controls;
   RiftFrame m_rift;
   RiftFrame m_rift_pending;
   uint64_t m_ticks = 0;

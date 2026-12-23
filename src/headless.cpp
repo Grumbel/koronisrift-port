@@ -3,6 +3,7 @@
 // Run the game without window or sound, driven by a script on the command line
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -27,6 +28,8 @@ constexpr char USAGE[] =
   "  until:HEX       Run until the code at this address is reached\n"
   "  key:HEX         Press and release a key\n"
   "  joy:HEX         Hold joystick 1, 1=up 2=down 4=left 8=right 10=fire\n"
+  "  pad:LX,LY,RX,RY[,BUTTONS]  Hold a gamepad, sticks from -1 to 1. Buttons are\n"
+  "                  the letters u d l r (D-pad) a (fire) x (action)\n"
   "  shot:FILE.ppm   Write a screenshot\n"
   "  gl:FILE.ppm     Write a screenshot of the new graphics, uses OpenGL\n"
   "  ram:FILE        Write the 64 KiB RAM\n"
@@ -110,6 +113,22 @@ void execute(Machine& machine, std::string const& command)
     machine.tap_key(std::stoi(arg, nullptr, 16));
   } else if (verb == "joy") {
     machine.joystick(static_cast<uint8_t>(std::stoi(arg, nullptr, 16)), 0);
+  } else if (verb == "pad") {
+    PadState pad;
+    std::array<char, 16> buttons{};
+    if (sscanf(arg.c_str(), "%f,%f,%f,%f,%15s", &pad.move_x, &pad.move_y, &pad.aim_x, &pad.aim_y,
+               buttons.data()) < 4) {
+      throw std::runtime_error("bad gamepad state: " + arg);
+    }
+    std::string const pressed = buttons.data();
+    auto const has = [&](char c) { return pressed.find(c) != std::string::npos; };
+    pad.up = has('u');
+    pad.down = has('d');
+    pad.left = has('l');
+    pad.right = has('r');
+    pad.fire = has('a');
+    pad.action = has('x');
+    machine.joystick(machine.set_pad(pad), 0);
   } else if (verb == "shot") {
     write_ppm(machine, arg);
   } else if (verb == "trace") {

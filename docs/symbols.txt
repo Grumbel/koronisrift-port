@@ -47,7 +47,9 @@ e3fc project_vertex
 2198 irq_frame ; bottom of the screen, 50 Hz work
 23ae irq_view ; top of the 3D view
 2416 irq_dashboard
-6314 irq_6314 ; called at 50 Hz, purpose unknown
+6314 auto_aim
+3e49 move_cursor
+410a handle_fire
 
 ; Disk
 02a7 load_file
@@ -103,7 +105,9 @@ fd88 vertex_y_hi
 fdb8 vertex_flags
 fe84 camera_sin
 fe86 camera_cos
+fe8d driving
 fe8f camera_heading
+fe92 turn
 fe90 heading
 fe94 speed
 fe9a rover_x_frac
@@ -119,4 +123,13 @@ fea8 camera_height
 feb7 back_buffer
 feb8 ticks ; 1/50 seconds since the last frame
 feb9 swap_request
+feba joystick
 fecf camera_above_ground
+fee1 crosshair_x
+fee2 crosshair_y
+fee7 cursor_mode
+fee8 upper_button
+fee9 lower_button
+ff21 enemies
+ffca in_ship
+ffcb calling_ship

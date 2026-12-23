@@ -33,16 +33,35 @@ all options.
 
 | Key              | Function                             |
 |------------------|--------------------------------------|
-| Cursor keys      | Joystick (port 1), also gamepad      |
-| Ctrl             | Fire, also gamepad south button      |
+| Cursor keys      | Joystick (port 1)                    |
+| Ctrl             | Fire                                 |
 | Space            | Pause                                |
 | Escape           | RUN/STOP, quits the game when paused |
-| F2               | New or original graphics, also gamepad back button |
+| F2               | New or original graphics             |
 | Tab              | Fast forward while held              |
 | F9               | Swap joystick port                   |
 | F11              | Fullscreen                           |
 
-To use the buttons below the view while driving, move the crosshair to the
+With a gamepad the rover does not follow the crosshair, both can be used at the
+same time:
+
+| Gamepad                  | In a rift                                       |
+|--------------------------|-------------------------------------------------|
+| Left stick               | Drive and turn, faster the further it is moved  |
+| Right stick              | Move the crosshair                              |
+| A, right shoulder or trigger | Shoot                                       |
+| D-pad                    | Select a button, up and down change the row     |
+| X                        | Press the selected button                       |
+| Start                    | Pause                                           |
+| Back                     | New or original graphics                        |
+
+A and X are the lower and left one of the four buttons, whatever is printed on
+them. Everywhere else sticks and D-pad are the joystick, A and X are fire. The
+buttons of the upper row are not available while saucers attack.
+
+With the keyboard the rover turns if the crosshair is at the left or right
+border, starts to drive if it is at the top and stops if it is at the bottom. To
+use the buttons below the view while driving, move the crosshair to the
 bottom and press fire while still holding down.
 
 Saved games are stored in `~/.local/share/koronisrift/`, the disk image is

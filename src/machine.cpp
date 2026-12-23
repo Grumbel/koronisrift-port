@@ -98,7 +98,7 @@ void Machine::on_audio(float const* samples, int count, void* user_data)
 void Machine::on_tick(void* user_data, uint64_t pins)
 {
   auto& self = *static_cast<Machine*>(user_data);
-  c64_t const& sys = *self.m_sys;
+  c64_t& sys = *self.m_sys;
   ++self.m_ticks;
   uint16_t const raster = sys.vic.rs.v_count;
   if (raster != self.m_raster) {
@@ -131,15 +131,16 @@ void Machine::on_tick(void* user_data, uint64_t pins)
     self.m_stopped = true;
     return;
   }
+  // A pending interrupt replaces this instruction and returns to it later,
+  // wait for that second fetch to not do things twice.
+  if ((sys.cpu.irq_pip & 0x400) || (sys.cpu.nmi_pip & 0xfc00)) {
+    return;
+  }
+  self.m_controls.on_instruction(addr, sys);
   if (addr < 0xe000 || !is_trap(addr)) {
     return;
   }
   if (!(sys.cpu_port & C64_CPUPORT_HIRAM)) { // RAM under the KERNAL
-    return;
-  }
-  // A pending interrupt replaces this instruction and returns to it later,
-  // wait for that second fetch to not run the trap twice.
-  if ((sys.cpu.irq_pip & 0x400) || (sys.cpu.nmi_pip & 0xfc00)) {
     return;
   }
   self.m_trap = addr;
