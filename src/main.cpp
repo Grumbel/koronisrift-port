@@ -1,0 +1,398 @@
+// SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include "machine.hpp"
+
+namespace {
+
+constexpr int SAMPLE_RATE = 48000;
+constexpr double FRAME_TIME = 312.0 * 63.0 / C64_FREQUENCY; // PAL, ~50.12 Hz
+constexpr double AUDIO_LATENCY = 0.06;
+constexpr double WARP_SLICE = 0.2;
+constexpr float PIXEL_ASPECT = 0.9365f; // PAL VIC-II
+constexpr char PROGRAM[] = "KORONIS RIFT+";
+
+constexpr char USAGE[] =
+  "Usage: koronisrift [OPTION]... [DISK.d64]\n"
+  "\n"
+  "  DISK.d64          Koronis Rift disk image, default KORONISR.D64\n"
+  "  --rom-dir DIR     Directory with the C64 ROMs, as shipped with VICE:\n"
+  "                    basic-901226-01.bin, kernal-901227-03.bin and\n"
+  "                    chargen-901225-01.bin. Default $KORONISRIFT_ROM_DIR\n"
+  "  --save-dir DIR    Directory for saved games\n"
+  "  --skip-intro      Go directly to the game, without crack intro and trainer\n"
+  "  --fullscreen      Start in fullscreen\n"
+  "  --verbose         Log disk access\n"
+  "  -h, --help        Show this help\n"
+  "\n"
+  "Keys: Cursor keys and Ctrl are the joystick, Escape is RUN/STOP, other keys\n"
+  "are typed. Tab: fast forward, F9: swap joystick port, F11: fullscreen\n";
+
+struct Options
+{
+  std::string disk = "KORONISR.D64";
+  std::string rom_dir;
+  std::string save_dir;
+  bool skip_intro = false;
+  bool fullscreen = false;
+  bool verbose = false;
+};
+
+std::optional<Options> parse_args(int argc, char** argv)
+{
+  Options opts;
+  if (char const* dir = SDL_getenv("KORONISRIFT_ROM_DIR")) {
+    opts.rom_dir = dir;
+  }
+  for (int i = 1; i < argc; ++i) {
+    std::string_view const arg = argv[i];
+    auto const value = [&]() -> std::string {
+      if (++i >= argc) {
+        throw std::runtime_error("missing value for " + std::string(arg));
+      }
+      return argv[i];
+    };
+    if (arg == "-h" || arg == "--help") {
+      return std::nullopt;
+    } else if (arg == "--rom-dir") {
+      opts.rom_dir = value();
+    } else if (arg == "--save-dir") {
+      opts.save_dir = value();
+    } else if (arg == "--skip-intro") {
+      opts.skip_intro = true;
+    } else if (arg == "--fullscreen") {
+      opts.fullscreen = true;
+    } else if (arg == "--verbose") {
+      opts.verbose = true;
+    } else if (arg.starts_with('-')) {
+      throw std::runtime_error("unknown option " + std::string(arg));
+    } else {
+      opts.disk = arg;
+    }
+  }
+  if (opts.rom_dir.empty()) {
+    throw std::runtime_error("no C64 ROMs, use --rom-dir or $KORONISRIFT_ROM_DIR");
+  }
+  return opts;
+}
+
+template<typename T>
+T* check(T* ptr)
+{
+  if (!ptr) {
+    throw std::runtime_error(SDL_GetError());
+  }
+  return ptr;
+}
+
+void check(bool ok)
+{
+  if (!ok) {
+    throw std::runtime_error(SDL_GetError());
+  }
+}
+
+struct Deleter
+{
+  void operator()(SDL_Window* p) const { SDL_DestroyWindow(p); }
+  void operator()(SDL_Renderer* p) const { SDL_DestroyRenderer(p); }
+  void operator()(SDL_Texture* p) const { SDL_DestroyTexture(p); }
+  void operator()(SDL_AudioStream* p) const { SDL_DestroyAudioStream(p); }
+  void operator()(SDL_Gamepad* p) const { SDL_CloseGamepad(p); }
+};
+
+template<typename T>
+using Handle = std::unique_ptr<T, Deleter>;
+
+struct SdlQuit
+{
+  ~SdlQuit() { SDL_Quit(); }
+};
+
+/** C64 key for an SDL key, 0 if there is none */
+int translate_key(SDL_Keycode key)
+{
+  switch (key) {
+    case SDLK_ESCAPE: return C64_KEY_STOP;
+    case SDLK_RETURN: return C64_KEY_RETURN;
+    case SDLK_BACKSPACE: return C64_KEY_DEL;
+    case SDLK_HOME: return C64_KEY_HOME;
+    case SDLK_F1: return C64_KEY_F1;
+    case SDLK_F3: return C64_KEY_F3;
+    case SDLK_F5: return C64_KEY_F5;
+    case SDLK_F7: return C64_KEY_F7;
+    default: break;
+  }
+  if (key >= SDLK_A && key <= SDLK_Z) {
+    return static_cast<int>(key - SDLK_A) + 'A';
+  }
+  if ((key >= SDLK_0 && key <= SDLK_9) ||
+      std::string_view(" +-*/=.,:;@").find(static_cast<char>(key)) != std::string_view::npos) {
+    return key < 0x80 ? static_cast<int>(key) : 0;
+  }
+  return 0;
+}
+
+uint8_t joystick_bit(SDL_Keycode key)
+{
+  switch (key) {
+    case SDLK_UP: return C64_JOYSTICK_UP;
+    case SDLK_DOWN: return C64_JOYSTICK_DOWN;
+    case SDLK_LEFT: return C64_JOYSTICK_LEFT;
+    case SDLK_RIGHT: return C64_JOYSTICK_RIGHT;
+    case SDLK_LCTRL:
+    case SDLK_RCTRL: return C64_JOYSTICK_BTN;
+    default: return 0;
+  }
+}
+
+uint8_t gamepad_state(SDL_Gamepad* pad)
+{
+  if (!pad) {
+    return 0;
+  }
+  constexpr int DEADZONE = 12000;
+  int const x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+  int const y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+  auto const button = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
+  uint8_t state = 0;
+  if (y < -DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_UP)) { state |= C64_JOYSTICK_UP; }
+  if (y > DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) { state |= C64_JOYSTICK_DOWN; }
+  if (x < -DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) { state |= C64_JOYSTICK_LEFT; }
+  if (x > DEADZONE || button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) { state |= C64_JOYSTICK_RIGHT; }
+  if (button(SDL_GAMEPAD_BUTTON_SOUTH)) { state |= C64_JOYSTICK_BTN; }
+  return state;
+}
+
+class App
+{
+public:
+  explicit App(Options const& opts);
+  void run();
+
+private:
+  void handle_event(SDL_Event const& event);
+  void update();
+  void draw();
+  void queue_audio(float const* samples, int count);
+  double queued_audio() const;
+
+  bool m_quit = false;
+  bool m_warp = false;
+  bool m_port2 = false;
+  uint8_t m_keys = 0;
+  uint64_t m_last_ticks = 0;
+  double m_pending = 0;
+
+  Handle<SDL_AudioStream> m_audio;
+  Machine m_machine;
+  Handle<SDL_Window> m_window;
+  Handle<SDL_Renderer> m_renderer;
+  Handle<SDL_Texture> m_texture;
+  Handle<SDL_Gamepad> m_gamepad;
+  std::vector<uint32_t> m_pixels;
+};
+
+std::string default_save_dir()
+{
+  char* path = check(SDL_GetPrefPath("", "koronisrift"));
+  std::string result = path;
+  SDL_free(path);
+  return result;
+}
+
+App::App(Options const& opts)
+  : m_machine(Roms::load(opts.rom_dir),
+              Drive(D64(read_file(opts.disk)),
+                    opts.save_dir.empty() ? default_save_dir() : opts.save_dir),
+              SAMPLE_RATE, [this](float const* s, int n) { queue_audio(s, n); })
+{
+  m_machine.set_verbose(opts.verbose);
+
+  int const width = m_machine.width();
+  int const height = m_machine.height();
+  int const view_width = static_cast<int>(static_cast<float>(width) * PIXEL_ASPECT);
+
+  SDL_Window* window = nullptr;
+  SDL_Renderer* renderer = nullptr;
+  check(SDL_CreateWindowAndRenderer(
+    "Koronis Rift", view_width * 3, height * 3,
+    SDL_WINDOW_RESIZABLE | (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &window, &renderer));
+  m_window.reset(window);
+  m_renderer.reset(renderer);
+  SDL_SetRenderVSync(renderer, 1); // optional
+  check(SDL_SetRenderLogicalPresentation(renderer, view_width, height,
+                                         SDL_LOGICAL_PRESENTATION_LETTERBOX));
+  m_texture.reset(check(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                          SDL_TEXTUREACCESS_STREAMING, width, height)));
+  check(SDL_SetTextureScaleMode(m_texture.get(), SDL_SCALEMODE_NEAREST));
+
+  // No sound before this point, the boot process runs at full speed
+  m_machine.autostart(PROGRAM);
+  if (opts.skip_intro) {
+    m_machine.skip_intro();
+  }
+
+  SDL_AudioSpec const spec{SDL_AUDIO_F32, 1, SAMPLE_RATE};
+  m_audio.reset(
+    SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr));
+  if (m_audio) {
+    SDL_ResumeAudioStreamDevice(m_audio.get());
+  } else {
+    SDL_Log("No sound: %s", SDL_GetError());
+  }
+}
+
+void App::queue_audio(float const* samples, int count)
+{
+  if (m_audio && !m_warp) {
+    SDL_PutAudioStreamData(m_audio.get(), samples, count * static_cast<int>(sizeof(float)));
+  }
+}
+
+double App::queued_audio() const
+{
+  return static_cast<double>(SDL_GetAudioStreamQueued(m_audio.get())) / sizeof(float) /
+         SAMPLE_RATE;
+}
+
+void App::handle_event(SDL_Event const& event)
+{
+  switch (event.type) {
+    case SDL_EVENT_QUIT:
+      m_quit = true;
+      break;
+
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+      if (event.key.repeat) {
+        break;
+      }
+      bool const down = event.key.down;
+      SDL_Keycode const key = event.key.key;
+      if (key == SDLK_TAB) {
+        m_warp = down;
+      } else if (key == SDLK_F9) {
+        m_port2 ^= down;
+      } else if (key == SDLK_F11) {
+        if (down) {
+          bool const full = SDL_GetWindowFlags(m_window.get()) & SDL_WINDOW_FULLSCREEN;
+          SDL_SetWindowFullscreen(m_window.get(), !full);
+        }
+      } else if (uint8_t const bit = joystick_bit(key)) {
+        m_keys = static_cast<uint8_t>(down ? m_keys | bit : m_keys & ~bit);
+      } else if (int const c64_key = translate_key(key)) {
+        if (down) {
+          m_machine.key_down(c64_key);
+        } else {
+          m_machine.key_up(c64_key);
+        }
+      }
+      break;
+    }
+
+    case SDL_EVENT_GAMEPAD_ADDED:
+      if (!m_gamepad) {
+        m_gamepad.reset(SDL_OpenGamepad(event.gdevice.which));
+      }
+      break;
+
+    case SDL_EVENT_GAMEPAD_REMOVED:
+      if (m_gamepad && SDL_GetGamepadID(m_gamepad.get()) == event.gdevice.which) {
+        m_gamepad.reset();
+      }
+      break;
+
+    default:
+      break;
+  }
+}
+
+void App::update()
+{
+  uint8_t const joy = m_keys | gamepad_state(m_gamepad.get());
+  m_machine.joystick(m_port2 ? 0 : joy, m_port2 ? joy : 0);
+
+  uint64_t const now = SDL_GetTicksNS();
+  double const elapsed = static_cast<double>(now - m_last_ticks) / 1e9;
+  m_last_ticks = now;
+
+  if (m_warp) {
+    m_machine.run(WARP_SLICE);
+    m_pending = 0;
+  } else if (m_audio) {
+    // The sound card sets the pace. The limit keeps the window alive should
+    // the computer be too slow or the device stop consuming.
+    for (int i = 0; i < 5 && queued_audio() < AUDIO_LATENCY; ++i) {
+      m_machine.run(FRAME_TIME);
+    }
+  } else {
+    m_pending = std::min(m_pending + elapsed, 0.1);
+    for (; m_pending >= FRAME_TIME; m_pending -= FRAME_TIME) {
+      m_machine.run(FRAME_TIME);
+    }
+  }
+}
+
+void App::draw()
+{
+  m_machine.render(m_pixels);
+  int const pitch = m_machine.width() * static_cast<int>(sizeof(uint32_t));
+  SDL_UpdateTexture(m_texture.get(), nullptr, m_pixels.data(), pitch);
+  SDL_SetRenderDrawColor(m_renderer.get(), 0, 0, 0, 255);
+  SDL_RenderClear(m_renderer.get());
+  SDL_RenderTexture(m_renderer.get(), m_texture.get(), nullptr, nullptr);
+  SDL_RenderPresent(m_renderer.get());
+}
+
+void App::run()
+{
+  m_last_ticks = SDL_GetTicksNS();
+  while (!m_quit) {
+    uint64_t const start = SDL_GetTicksNS();
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+      handle_event(event);
+    }
+    update();
+    draw();
+    // Without vsync, or while hidden, do not spin
+    uint64_t const used = SDL_GetTicksNS() - start;
+    constexpr uint64_t MIN_FRAME = 4'000'000;
+    if (!m_warp && used < MIN_FRAME) {
+      SDL_DelayNS(MIN_FRAME - used);
+    }
+  }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+try {
+  auto const opts = parse_args(argc, argv);
+  if (!opts) {
+    fputs(USAGE, stdout);
+    return EXIT_SUCCESS;
+  }
+  SDL_SetAppMetadata("Koronis Rift", "0.1.0", "koronisrift");
+  check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
+  SdlQuit const quit;
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    SDL_Log("No sound: %s", SDL_GetError());
+  }
+  App(*opts).run();
+  return EXIT_SUCCESS;
+} catch (std::exception const& err) {
+  fprintf(stderr, "koronisrift: %s\n", err.what());
+  return EXIT_FAILURE;
+}

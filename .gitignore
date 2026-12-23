@@ -1,0 +1,5 @@
+/build/
+/result
+/result-*
+*.d64
+*.D64

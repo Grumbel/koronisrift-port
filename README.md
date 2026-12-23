@@ -1,0 +1,54 @@
+# Koronis Rift
+
+Runs the Commodore 64 version of Koronis Rift (Lucasfilm Games, 1985) on
+Linux, written in C++20 with SDL3.
+
+The original program runs on an emulated 6510, VIC-II, SID and CIA from
+[floooh/chips](https://github.com/floooh/chips). Disk access is native: the
+KERNAL calls the game loads and saves with are intercepted and served straight
+from the `.d64` image, so there is no 1541 emulation and no loading time.
+
+## Running
+
+You need the disk image, which is not included. The supported one is the
+Remember release (`KORONISR.D64`, main program `KORONIS RIFT+`).
+
+    nix run .#with-vice-roms -- --skip-intro ../KORONISR.D64
+
+The C64 ROMs are not included either, that package takes them from VICE. The
+default package needs `--rom-dir` or `$KORONISRIFT_ROM_DIR`. See `--help` for
+all options.
+
+| Key              | Function                             |
+|------------------|--------------------------------------|
+| Cursor keys      | Joystick (port 1), also gamepad      |
+| Ctrl             | Fire, also gamepad south button      |
+| Space            | Pause                                |
+| Escape           | RUN/STOP, quits the game when paused |
+| Tab              | Fast forward while held              |
+| F9               | Swap joystick port                   |
+| F11              | Fullscreen                           |
+
+Saved games are stored in `~/.local/share/koronisrift/`, the disk image is
+never written to.
+
+## Building
+
+    cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
+
+## Development
+
+`koronis-headless` runs the game from a script, faster than real time and
+always with the same result. This reaches the surface of the first rift:
+
+    build/koronis-headless ROM_DIR ../KORONISR.D64 SAVE_DIR skip-intro \
+      run:25 joy:10 run:.3 joy:0 run:40 joy:10 run:.4 joy:0 run:80 \
+      joy:10 run:.3 joy:0 run:50 shot:rift.ppm ram:rift.bin
+
+What is known about the game:
+
+- The data files `RA.` to `RT.` are the 20 rifts. `SP.`, `SC.` and `ST.` are
+  loaded with the title screen and again for the Scoutcraft.
+- Files are compressed. The loader at `$02A7` reads them bytewise with the
+  KERNAL's `ACPTR` (`$EE13`) and unpacks them on the fly.
+- During the game the KERNAL is banked out, it is only used for disk access.
