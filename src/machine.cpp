@@ -18,11 +18,13 @@ enum Trap : uint16_t
   TRAP_TALK = 0xffb4,
   TRAP_OPEN = 0xffc0,
   TRAP_CLOSE = 0xffc3,
+  TRAP_LOAD = 0xffd5,
   TRAP_SAVE = 0xffd8,
 };
 
 // KERNAL zero page
 constexpr uint16_t ZP_STATUS = 0x90;
+constexpr uint16_t ZP_LOAD_END = 0xae;
 constexpr uint16_t ZP_NAME_LEN = 0xb7;
 constexpr uint16_t ZP_SECONDARY = 0xb9;
 constexpr uint16_t ZP_DEVICE = 0xba;
@@ -47,6 +49,7 @@ bool is_trap(uint16_t addr)
     case TRAP_TALK:
     case TRAP_OPEN:
     case TRAP_CLOSE:
+    case TRAP_LOAD:
     case TRAP_SAVE:
       return true;
     default:
@@ -61,6 +64,16 @@ Bytes load_rom(std::filesystem::path const& path, size_t size)
     throw std::runtime_error("unexpected ROM size: " + path.string());
   }
   return data;
+}
+
+/** Write like the CPU does, but leave out the I/O chips */
+void write_memory(c64_t& sys, uint16_t addr, uint8_t value)
+{
+  if (!sys.io_mapped || (addr & 0xf000) != 0xd000) {
+    mem_wr(&sys.mem_cpu, addr, value);
+  } else if (addr >= 0xd800 && addr < 0xdc00) {
+    sys.color_ram[addr & 0x3ff] = value;
+  }
 }
 
 } // namespace
@@ -192,6 +205,30 @@ void Machine::handle_trap()
     case TRAP_CLOSE:
       m_drive.close();
       break;
+
+    case TRAP_LOAD: {
+      // A: 0 to load, else verify, X/Y: address if the secondary address is 0
+      std::string const name = file_name();
+      auto const data = m_drive.load(name);
+      ok = data && data->size() >= 2;
+      if (ok) {
+        auto addr = static_cast<uint16_t>(ram[ZP_SECONDARY] ? (*data)[0] | (*data)[1] << 8
+                                                            : cpu.X | cpu.Y << 8);
+        for (size_t i = 2; i < data->size(); ++i, ++addr) {
+          if (cpu.A == 0) {
+            write_memory(*m_sys, addr, (*data)[i]);
+          }
+        }
+        cpu.X = ram[ZP_LOAD_END] = static_cast<uint8_t>(addr);
+        cpu.Y = ram[ZP_LOAD_END + 1] = static_cast<uint8_t>(addr >> 8);
+      }
+      ram[ZP_STATUS] = ok ? STATUS_EOF : STATUS_TIMEOUT;
+      if (m_verbose) {
+        fprintf(stderr, "disk: load \"%s\",%d,%d: %s\n", name.c_str(), ram[ZP_DEVICE],
+                ram[ZP_SECONDARY], ok ? "ok" : "not found");
+      }
+      break;
+    }
 
     case TRAP_SAVE: {
       // A: zero page address of the start pointer, X/Y: end address

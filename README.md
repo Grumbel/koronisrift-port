@@ -102,4 +102,6 @@ The files on the disk:
   loaded with the title screen and again for the Scoutcraft.
 - Files are compressed. The loader at `$02A7` reads them bytewise with the
   KERNAL's `ACPTR` (`$EE13`) and unpacks them on the fly.
+- `SI.`, the colors of the Scoutcraft, and the saved games `SG.` are not
+  compressed, `$0179` loads them with the KERNAL's `LOAD` (`$FFD5`).
 - During the game the KERNAL is banked out, it is only used for disk access.
