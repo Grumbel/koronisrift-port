@@ -3,3 +3,7 @@
 /result-*
 *.d64
 *.D64
+__pycache__/
+*.bin
+*.trace
+*.asm

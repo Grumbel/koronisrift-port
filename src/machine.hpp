@@ -8,6 +8,7 @@
 
 #include "chips.h"
 #include "drive.hpp"
+#include "trace.hpp"
 
 struct Roms
 {
@@ -34,6 +35,11 @@ public:
   void autostart(std::string_view name);
 
   void run(double seconds);
+
+  /** Run until the instruction at addr in RAM is about to be executed, false
+      if that does not happen within the given time */
+  bool run_until(uint16_t addr, double seconds);
+
   void tap_key(int key);
   void key_down(int key) { c64_key_down(m_sys.get(), key); }
   void key_up(int key) { c64_key_up(m_sys.get(), key); }
@@ -49,6 +55,9 @@ public:
 
   c64_t const& sys() const { return *m_sys; }
 
+  /** Start recording into trace, nullptr to stop */
+  void set_trace(Trace* trace) { m_trace = trace; }
+
   /** Log disk access to stderr */
   void set_verbose(bool verbose) { m_verbose = verbose; }
 
@@ -61,8 +70,11 @@ private:
   Drive m_drive;
   AudioCallback m_audio;
   std::unique_ptr<c64_t> m_sys;
+  Trace* m_trace = nullptr;
   double m_debt_us = 0;
   uint16_t m_trap = 0;
+  int m_break = -1;
+  bool m_break_hit = false;
   bool m_stopped = false;
   bool m_verbose = false;
 };

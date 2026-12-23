@@ -1,0 +1,112 @@
+# How Koronis Rift works
+
+Addresses are valid while driving in a rift. The terrain part is verified:
+`tools/terrain.py` calculates it from this description and compares the result
+with the RAM of the running game. Names of routines are in `symbols.txt`.
+
+## Main loop
+
+One frame is `$0890` to `$08D1`:
+
+1. `$1ACB` moves the rover.
+2. If it moves or turns: `$9D08` takes the camera, `$1136` transforms the
+   terrain, `$5341` finds the skyline and the ridge lines. A standing rover
+   skips this.
+3. `$C869` fills sky and ground, `$9667` draws the ridge lines.
+4. `$8EF` handles hulks and saucers. They are sprites, `$2591` scales them.
+5. `$FEB9` asks the interrupt to swap the two screens, then waits for it.
+
+With terrain this takes 0.26 seconds, 4 frames per second. Drawing lines,
+scaling sprites and filling need about half of that.
+
+The raster interrupts at `$23AE`, `$2416` and `$2198` split the screen. The last
+one also runs 50 times per second what must not depend on the frame rate:
+input, cockpit, sound and the clock `$FEB8`.
+
+## Time
+
+`$1ACB` reads and clears `$FEB8`, the number of 1/50 seconds since the last
+frame, and scales the movement with it. A faster frame rate therefore does not
+speed up the rover, with two limits:
+
+- `$FEB8` * 16 is limited to 255, frames above 0.3 seconds slow the game down.
+- The product has 8 bits. With one or two ticks per frame much of it would be
+  lost to rounding.
+
+Whether saucers and shots work the same way is not known yet.
+
+## World
+
+| Address         | Content                                                  |
+|-----------------|----------------------------------------------------------|
+| `$FE9A`-`$FE9B` | X of the rover, 1/256 cells, cell. Cells are 64 to 127   |
+| `$FE9C`-`$FE9D` | Y, same format                                           |
+| `$FE90`         | Heading, 256 is a full turn. 0 is +Y, 64 is +X           |
+| `$FEA3`-`$FEA6` | X and Y of the camera, set when the terrain is drawn     |
+| `$FE8F`         | Heading of the camera                                    |
+| `$FEA8`         | Height of the camera                                     |
+| `$FECF`         | Height of the camera above ground, 16                    |
+| `$77D9`         | Number of hulks - 1                                      |
+| `$77DA`, `$77E2`| X and Y cell of up to 8 hulks                            |
+| `$35FC`         | 1 for each hulk that still exists                        |
+
+A rift is 64 cells wide, one bit per cell at `$780A`, 8 bytes per row, highest
+bit first. A set bit is a mountain. The bit number is `y * 64 + x`, with X
+counted from 64 the first row is Y = -1.
+
+Heights repeat every 16 cells, from the 16x16 bytes at `$0400`:
+
+    v = tile[(x + 4 + 16 * (y + 4)) % 256]
+    ground:   (v & 0x7F) >> 1            0 to 63
+    mountain: 0x80 | (v | 0xC0) >> 1     224 to 255
+
+The camera height is the height of the ground, interpolated between the four
+corners of the cell, times 1.094, plus `$FECF`.
+
+`$1351` unpacks 10x10 cells around the camera to `$0500`, 16 bytes per row, the
+cell of the camera is at `$0588`. `$80` marks the cell of a hulk, its height is
+32.
+
+## Projection
+
+45 vertices are visited along a fixed path of steps, one path for each quarter
+of the heading (`$14A0`). The camera is on the surface looking along +depth,
+2048 units are one cell and 128 height units:
+
+    side  = dx * cos - dy * sin
+    depth = dx * sin + dy * cos
+    up    = (height - camera height) * 16
+
+    x = 128 + 48 * side / depth
+    y = 128 + 96 * up / depth + tilt
+
+The window is X 88 to 167 and Y 80 to 175, bottom to top. One X is 4 pixels of
+the 320 pixel wide screen, one Y is one line. So one unit of side/depth is 192
+pixels but one of up/depth is 96 lines. The view is 80 degrees wide.
+
+`tilt` comes from the 32 entries at `$FB55`, indexed by the X position before it
+is halved. This rolls the horizon in turns.
+
+| Tables, 48 bytes each | Content                                            |
+|-----------------------|----------------------------------------------------|
+| `$FB78`               | Index into `$0500`                                 |
+| `$FBA8`, `$FBD8`      | Side, low and high byte                            |
+| `$FC08`, `$FC38`      | Depth                                              |
+| `$FC68`, `$FC98`      | Up                                                 |
+| `$FCC8`               | Height, highest bit set for mountains              |
+| `$FCF8`, `$FD28`      | X                                                  |
+| `$FD58`, `$FD88`      | Y                                                  |
+| `$FDB8`               | Flags: `$80` behind the camera, `$40` too far left, `$20` too far right, `$10` X and Y are valid |
+
+## Drawing
+
+There are no polygons. `$5341` goes through 72 edges between vertices, `$2108`
+and `$2150`, from near to far. `$0F6B` halves each edge until it is short. If
+the heights at both ends add up to a mountain, the middle is moved up or down by
+half of the length, which makes the jagged slopes.
+
+`$5AE3` has the highest line so far for each of the 80 columns, starting at X =
+0 (`$5B3B` for the first visible one). Only what is above gets drawn, as a dot
+of a ridge line, and raises it. Copies after 8, 20 and 42 edges at `$CF00`,
+`$CF50` and `$CFA0` are the skylines of three distances. The filler uses only the
+last copy and the final line: ground, distant mountains and sky.

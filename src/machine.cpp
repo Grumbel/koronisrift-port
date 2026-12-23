@@ -94,15 +94,23 @@ void Machine::on_audio(float const* samples, int count, void* user_data)
 
 void Machine::on_tick(void* user_data, uint64_t pins)
 {
+  auto& self = *static_cast<Machine*>(user_data);
+  c64_t const& sys = *self.m_sys;
+  if (self.m_trace) {
+    self.m_trace->tick(sys, pins);
+  }
   if ((pins & (M6502_SYNC | M6502_RDY)) != M6502_SYNC) {
     return;
   }
   uint16_t const addr = M6502_GET_ADDR(pins);
+  if (addr == self.m_break) {
+    self.m_break_hit = true;
+    self.m_stopped = true;
+    return;
+  }
   if (addr < 0xe000 || !is_trap(addr)) {
     return;
   }
-  auto& self = *static_cast<Machine*>(user_data);
-  c64_t const& sys = *self.m_sys;
   if (!(sys.cpu_port & C64_CPUPORT_HIRAM)) { // RAM under the KERNAL
     return;
   }
@@ -204,9 +212,24 @@ void Machine::run(double seconds)
     m_debt_us -= slice;
     if (m_stopped) {
       m_stopped = false;
+      if (m_break_hit) {
+        return;
+      }
       handle_trap();
     }
   }
+}
+
+bool Machine::run_until(uint16_t addr, double seconds)
+{
+  m_break = addr;
+  m_break_hit = false;
+  run(seconds);
+  bool const hit = m_break_hit;
+  m_break = -1;
+  m_break_hit = false;
+  m_debt_us = 0;
+  return hit;
 }
 
 void Machine::autostart(std::string_view name)

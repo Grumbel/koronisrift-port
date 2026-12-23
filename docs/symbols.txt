@@ -1,0 +1,106 @@
+; SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+; Symbols for tools/disasm.py: ADDR NAME [; COMMENT]
+
+; Main loop
+0831 main_loop
+0890 frame_begin
+08aa - ; terrain is complete
+08d1 frame_wait ; until the interrupt has swapped the screens
+08ef draw_objects
+1acb move_rover
+9d08 set_camera
+1136 transform_terrain
+5341 trace_edges
+c869 fill_view
+9667 draw_ridges
+
+; Terrain
+1351 unpack_grid
+139b unpack_grid_row
+12e1 transform_origin
+1665 sample_near_ground
+e000 camera_ground
+e018 ground_height
+e3fc project_vertex
+0f6b split_edge
+10c5 halve_edge
+9697 plot_edge
+3546 mark_hulk
+64e9 find_nearest_hulk
+
+; Math
+14a8 mul_16_8 ; $11/$12 = $13/$14 * A / 256
+1580 divide ; $1B = $19/$1A / $17/$18
+18df mul_8_8 ; A = $FEB3 * $FEB4 / 256
+185b move_vector
+8d13 heading_sincos
+8d41 sine
+
+; Objects
+2591 scale_sprite
+3214 clip_sprites
+33c3 update_saucers
+34cc update_hulk
+
+; Interrupts
+2198 irq_frame ; bottom of the screen, 50 Hz work
+23ae irq_view ; top of the 3D view
+2416 irq_dashboard
+6314 irq_6314 ; called at 50 Hz, purpose unknown
+
+; Disk
+02a7 load_file
+0334 unpack_stream
+7350 load_by_name
+7373 save_game
+
+; Data
+0400 height_tile
+0500 grid
+2108 edge_from
+2150 edge_to
+35fc hulk_exists
+5ae3 skyline
+5b3b skyline_visible
+77d9 hulk_last
+77da hulk_x
+77e2 hulk_y
+780a rift_map
+8dad sine_table
+cf00 skyline_near
+cf50 skyline_middle
+cfa0 skyline_far
+fb55 tilt_table
+fb77 steering
+fb78 vertex_grid
+fba8 vertex_side_lo
+fbd8 vertex_side_hi
+fc08 vertex_depth_lo
+fc38 vertex_depth_hi
+fc68 vertex_up_lo
+fc98 vertex_up_hi
+fcc8 vertex_height
+fcf8 vertex_x_lo
+fd28 vertex_x_hi
+fd58 vertex_y_lo
+fd88 vertex_y_hi
+fdb8 vertex_flags
+fe84 camera_sin
+fe86 camera_cos
+fe8f camera_heading
+fe90 heading
+fe94 speed
+fe9a rover_x_frac
+fe9b rover_x
+fe9c rover_y_frac
+fe9d rover_y
+fea2 camera_quadrant
+fea3 camera_x_frac
+fea4 camera_x
+fea5 camera_y_frac
+fea6 camera_y
+fea8 camera_height
+feb7 back_buffer
+feb8 ticks ; 1/50 seconds since the last frame
+feb9 swap_request
+fecf camera_above_ground

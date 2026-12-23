@@ -45,7 +45,21 @@ always with the same result. This reaches the surface of the first rift:
       run:25 joy:10 run:.3 joy:0 run:40 joy:10 run:.4 joy:0 run:80 \
       joy:10 run:.3 joy:0 run:50 shot:rift.ppm ram:rift.bin
 
-What is known about the game:
+What is known about the game is in [docs/engine.md](docs/engine.md). The tools
+work on what `koronis-headless` writes, the game's code is not part of this
+repository:
+
+    # record 10 seconds and save the RAM at a fixed point of the main loop
+    ... joy:1 trace:10:rift.trace until:08ad ram:rift.bin
+
+    # disassemble what was executed, with names from docs/symbols.txt
+    tools/disasm.py rift.bin -t rift.trace -s docs/symbols.txt > rift.asm
+
+    # compare the game's terrain with our model of it, or print the map
+    tools/terrain.py rift.bin
+    tools/terrain.py --map rift.bin
+
+The files on the disk:
 
 - The data files `RA.` to `RT.` are the 20 rifts. `SP.`, `SC.` and `ST.` are
   loaded with the title screen and again for the Scoutcraft.
