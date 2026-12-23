@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -11,7 +13,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include "gl_window.hpp"
 #include "machine.hpp"
+#include "renderer.hpp"
 
 namespace {
 
@@ -19,7 +23,8 @@ constexpr int SAMPLE_RATE = 48000;
 constexpr double FRAME_TIME = 312.0 * 63.0 / C64_FREQUENCY; // PAL, ~50.12 Hz
 constexpr double AUDIO_LATENCY = 0.06;
 constexpr double WARP_SLICE = 0.2;
-constexpr float PIXEL_ASPECT = 0.9365f; // PAL VIC-II
+constexpr int WINDOW_WIDTH = 1101; // three times the picture of the C64
+constexpr int WINDOW_HEIGHT = 816;
 constexpr char PROGRAM[] = "KORONIS RIFT+";
 
 constexpr char USAGE[] =
@@ -31,12 +36,14 @@ constexpr char USAGE[] =
   "                    chargen-901225-01.bin. Default $KORONISRIFT_ROM_DIR\n"
   "  --save-dir DIR    Directory for saved games\n"
   "  --skip-intro      Go directly to the game, without crack intro and trainer\n"
+  "  --original        Start with the original graphics\n"
   "  --fullscreen      Start in fullscreen\n"
   "  --verbose         Log disk access\n"
   "  -h, --help        Show this help\n"
   "\n"
   "Keys: Cursor keys and Ctrl are the joystick, Escape is RUN/STOP, other keys\n"
-  "are typed. Tab: fast forward, F9: swap joystick port, F11: fullscreen\n";
+  "are typed. F2: switch between new and original graphics, Tab: fast forward,\n"
+  "F9: swap joystick port, F11: fullscreen\n";
 
 struct Options
 {
@@ -44,6 +51,7 @@ struct Options
   std::string rom_dir;
   std::string save_dir;
   bool skip_intro = false;
+  bool original = false;
   bool fullscreen = false;
   bool verbose = false;
 };
@@ -70,6 +78,8 @@ std::optional<Options> parse_args(int argc, char** argv)
       opts.save_dir = value();
     } else if (arg == "--skip-intro") {
       opts.skip_intro = true;
+    } else if (arg == "--original") {
+      opts.original = true;
     } else if (arg == "--fullscreen") {
       opts.fullscreen = true;
     } else if (arg == "--verbose") {
@@ -104,9 +114,6 @@ void check(bool ok)
 
 struct Deleter
 {
-  void operator()(SDL_Window* p) const { SDL_DestroyWindow(p); }
-  void operator()(SDL_Renderer* p) const { SDL_DestroyRenderer(p); }
-  void operator()(SDL_Texture* p) const { SDL_DestroyTexture(p); }
   void operator()(SDL_AudioStream* p) const { SDL_DestroyAudioStream(p); }
   void operator()(SDL_Gamepad* p) const { SDL_CloseGamepad(p); }
 };
@@ -182,25 +189,25 @@ public:
 
 private:
   void handle_event(SDL_Event const& event);
-  void update();
-  void draw();
+  void update(double elapsed);
+  void draw(double elapsed);
   void queue_audio(float const* samples, int count);
   double queued_audio() const;
 
   bool m_quit = false;
   bool m_warp = false;
   bool m_port2 = false;
+  bool m_original;
   uint8_t m_keys = 0;
-  uint64_t m_last_ticks = 0;
   double m_pending = 0;
 
   Handle<SDL_AudioStream> m_audio;
   Machine m_machine;
-  Handle<SDL_Window> m_window;
-  Handle<SDL_Renderer> m_renderer;
-  Handle<SDL_Texture> m_texture;
+  GlWindow m_window;
+  Renderer m_renderer;
+  RiftMotion m_motion;
+  double m_clock = 0; // emulated time as shown
   Handle<SDL_Gamepad> m_gamepad;
-  std::vector<uint32_t> m_pixels;
 };
 
 std::string default_save_dir()
@@ -212,30 +219,20 @@ std::string default_save_dir()
 }
 
 App::App(Options const& opts)
-  : m_machine(Roms::load(opts.rom_dir),
+  : m_original(opts.original),
+    m_machine(Roms::load(opts.rom_dir),
               Drive(D64(read_file(opts.disk)),
                     opts.save_dir.empty() ? default_save_dir() : opts.save_dir),
-              SAMPLE_RATE, [this](float const* s, int n) { queue_audio(s, n); })
+              SAMPLE_RATE, [this](float const* s, int n) { queue_audio(s, n); }),
+    m_window("Koronis Rift", WINDOW_WIDTH, WINDOW_HEIGHT,
+             SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+               (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0))
 {
   m_machine.set_verbose(opts.verbose);
 
-  int const width = m_machine.width();
-  int const height = m_machine.height();
-  int const view_width = static_cast<int>(static_cast<float>(width) * PIXEL_ASPECT);
-
-  SDL_Window* window = nullptr;
-  SDL_Renderer* renderer = nullptr;
-  check(SDL_CreateWindowAndRenderer(
-    "Koronis Rift", view_width * 3, height * 3,
-    SDL_WINDOW_RESIZABLE | (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0), &window, &renderer));
-  m_window.reset(window);
-  m_renderer.reset(renderer);
-  SDL_SetRenderVSync(renderer, 1); // optional
-  check(SDL_SetRenderLogicalPresentation(renderer, view_width, height,
-                                         SDL_LOGICAL_PRESENTATION_LETTERBOX));
-  m_texture.reset(check(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                          SDL_TEXTUREACCESS_STREAMING, width, height)));
-  check(SDL_SetTextureScaleMode(m_texture.get(), SDL_SCALEMODE_NEAREST));
+  if (!SDL_GL_SetSwapInterval(-1)) { // adaptive
+    SDL_GL_SetSwapInterval(1);
+  }
 
   // No sound before this point, the boot process runs at full speed
   m_machine.autostart(PROGRAM);
@@ -282,6 +279,8 @@ void App::handle_event(SDL_Event const& event)
       SDL_Keycode const key = event.key.key;
       if (key == SDLK_TAB) {
         m_warp = down;
+      } else if (key == SDLK_F2) {
+        m_original ^= down;
       } else if (key == SDLK_F9) {
         m_port2 ^= down;
       } else if (key == SDLK_F11) {
@@ -301,6 +300,12 @@ void App::handle_event(SDL_Event const& event)
       break;
     }
 
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+      if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+        m_original = !m_original;
+      }
+      break;
+
     case SDL_EVENT_GAMEPAD_ADDED:
       if (!m_gamepad) {
         m_gamepad.reset(SDL_OpenGamepad(event.gdevice.which));
@@ -318,54 +323,66 @@ void App::handle_event(SDL_Event const& event)
   }
 }
 
-void App::update()
+void App::update(double elapsed)
 {
   uint8_t const joy = m_keys | gamepad_state(m_gamepad.get());
   m_machine.joystick(m_port2 ? 0 : joy, m_port2 ? joy : 0);
 
-  uint64_t const now = SDL_GetTicksNS();
-  double const elapsed = static_cast<double>(now - m_last_ticks) / 1e9;
-  m_last_ticks = now;
-
   if (m_warp) {
     m_machine.run(WARP_SLICE);
+    m_machine.run_frame();
     m_pending = 0;
   } else if (m_audio) {
     // The sound card sets the pace. The limit keeps the window alive should
     // the computer be too slow or the device stop consuming.
     for (int i = 0; i < 5 && queued_audio() < AUDIO_LATENCY; ++i) {
-      m_machine.run(FRAME_TIME);
+      m_machine.run_frame();
     }
   } else {
     m_pending = std::min(m_pending + elapsed, 0.1);
     for (; m_pending >= FRAME_TIME; m_pending -= FRAME_TIME) {
-      m_machine.run(FRAME_TIME);
+      m_machine.run_frame();
     }
   }
 }
 
-void App::draw()
+void App::draw(double elapsed)
 {
-  m_machine.render(m_pixels);
-  int const pitch = m_machine.width() * static_cast<int>(sizeof(uint32_t));
-  SDL_UpdateTexture(m_texture.get(), nullptr, m_pixels.data(), pitch);
-  SDL_SetRenderDrawColor(m_renderer.get(), 0, 0, 0, 255);
-  SDL_RenderClear(m_renderer.get());
-  SDL_RenderTexture(m_renderer.get(), m_texture.get(), nullptr, nullptr);
-  SDL_RenderPresent(m_renderer.get());
+  // The machine advances in steps of a frame, follow it smoothly
+  m_clock += elapsed;
+  double const error = m_machine.time() - m_clock;
+  m_clock += std::abs(error) > 0.1 ? error : error * 0.1;
+
+  std::optional<RiftCamera> camera;
+  if (m_machine.in_rift()) {
+    RiftCamera const smooth = m_motion.update(m_machine.rift_frame(), m_clock);
+    if (!m_original) {
+      camera = smooth;
+    }
+  } else {
+    m_motion.reset();
+  }
+
+  int width = 0;
+  int height = 0;
+  SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
+  m_renderer.draw(m_machine, camera, width, height);
+  SDL_GL_SwapWindow(m_window.get());
 }
 
 void App::run()
 {
-  m_last_ticks = SDL_GetTicksNS();
+  uint64_t last = SDL_GetTicksNS();
   while (!m_quit) {
     uint64_t const start = SDL_GetTicksNS();
+    double const elapsed = static_cast<double>(start - last) / 1e9;
+    last = start;
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       handle_event(event);
     }
-    update();
-    draw();
+    update(elapsed);
+    draw(elapsed);
     // Without vsync, or while hidden, do not spin
     uint64_t const used = SDL_GetTicksNS() - start;
     constexpr uint64_t MIN_FRAME = 4'000'000;

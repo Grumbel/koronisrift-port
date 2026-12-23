@@ -23,8 +23,8 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./src ./tests ./third_party ];
             };
-            nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
-            buildInputs = [ pkgs.sdl3 ];
+            nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl3 pkgs.libepoxy ];
             doCheck = true;
             meta.mainProgram = "koronisrift";
           };

@@ -31,6 +31,9 @@ constexpr uint16_t ZP_NAME_PTR = 0xbb;
 constexpr uint8_t STATUS_EOF = 0x40;
 constexpr uint8_t STATUS_TIMEOUT = 0x02;
 
+// Longest time between two pictures of a rift
+constexpr double RIFT_TIMEOUT = 0.6;
+
 constexpr uint8_t OPCODE_RTS = 0x60;
 constexpr uint8_t ERROR_FILE_NOT_FOUND = 4;
 constexpr uint8_t COMMAND_CHANNEL = 15;
@@ -96,6 +99,15 @@ void Machine::on_tick(void* user_data, uint64_t pins)
 {
   auto& self = *static_cast<Machine*>(user_data);
   c64_t const& sys = *self.m_sys;
+  ++self.m_ticks;
+  uint16_t const raster = sys.vic.rs.v_count;
+  if (raster != self.m_raster) {
+    self.m_raster = raster;
+    if (raster == 0 && self.m_stop_at_frame) {
+      self.m_frame_done = true;
+      self.m_stopped = true;
+    }
+  }
   if (self.m_trace) {
     self.m_trace->tick(sys, pins);
   }
@@ -103,6 +115,17 @@ void Machine::on_tick(void* user_data, uint64_t pins)
     return;
   }
   uint16_t const addr = M6502_GET_ADDR(pins);
+  if (addr == RIFT_FRAME_DONE) {
+    if (is_rift_code(sys.ram)) {
+      self.m_rift_pending = read_rift_frame(sys);
+      self.m_rift_pending.serial = self.m_rift.serial + 1;
+    }
+  } else if (addr == RIFT_FRAME_SHOWN) {
+    if (self.m_rift_pending.serial > self.m_rift.serial && is_rift_code(sys.ram)) {
+      self.m_rift = self.m_rift_pending;
+      self.m_rift.time = self.time();
+    }
+  }
   if (addr == self.m_break) {
     self.m_break_hit = true;
     self.m_stopped = true;
@@ -120,6 +143,7 @@ void Machine::on_tick(void* user_data, uint64_t pins)
     return;
   }
   self.m_trap = addr;
+  self.m_trapped = true;
   self.m_stopped = true;
 }
 
@@ -212,12 +236,30 @@ void Machine::run(double seconds)
     m_debt_us -= slice;
     if (m_stopped) {
       m_stopped = false;
-      if (m_break_hit) {
+      if (m_trapped) {
+        m_trapped = false;
+        handle_trap();
+      }
+      if (m_break_hit || m_frame_done) {
         return;
       }
-      handle_trap();
     }
   }
+}
+
+void Machine::run_frame()
+{
+  m_stop_at_frame = true;
+  run(0.04); // two frames, always ends early
+  m_stop_at_frame = false;
+  m_frame_done = false;
+  m_debt_us = 0;
+}
+
+bool Machine::in_rift() const
+{
+  return m_rift.serial != 0 && is_rift_code(m_sys->ram) &&
+         (time() - m_rift.time < RIFT_TIMEOUT || is_rift_paused(m_sys->ram));
 }
 
 bool Machine::run_until(uint16_t addr, double seconds)
@@ -272,6 +314,22 @@ int Machine::width() const
 int Machine::height() const
 {
   return c64_display_info(m_sys.get()).screen.height;
+}
+
+uint32_t const* Machine::palette() const
+{
+  return static_cast<uint32_t const*>(c64_display_info(m_sys.get()).palette.ptr);
+}
+
+void Machine::render_indexed(std::vector<uint8_t>& pixels) const
+{
+  auto const info = c64_display_info(m_sys.get());
+  pixels.resize(static_cast<size_t>(info.screen.width * info.screen.height));
+  for (int y = 0; y < info.screen.height; ++y) {
+    uint8_t const* line =
+      m_sys->fb + (info.screen.y + y) * info.frame.dim.width + info.screen.x;
+    std::copy_n(line, info.screen.width, pixels.data() + y * info.screen.width);
+  }
 }
 
 void Machine::render(std::vector<uint32_t>& pixels) const

@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+
+// The game's data while driving in a rift, see docs/engine.md
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "chips.h"
+
+constexpr uint16_t RIFT_FRAME_DONE = 0x08ce;  // main loop asks to show the picture
+constexpr uint16_t RIFT_FRAME_SHOWN = 0x2267; // interrupt has done so
+
+/** Window of the 3D view in the picture */
+constexpr int VIEW_X = 32;
+constexpr int VIEW_Y = 84;
+constexpr int VIEW_WIDTH = 320;
+constexpr int VIEW_HEIGHT = 96;
+
+struct RiftCamera
+{
+  double x = 0; // cells
+  double y = 0;
+  double heading = 0; // radians, 0 is +y, clockwise
+  double height = 0;  // height units, 128 are the size of a cell
+  double tilt = 0;    // lines the horizon is moved up
+  double roll = 0;    // additional lines per side/depth
+};
+
+struct RiftFrame
+{
+  unsigned serial = 0; // counts the pictures, 0 is none
+  double time = 0;     // when it became visible
+  RiftCamera camera;
+  uint8_t ground_color = 0; // C64 colors
+  uint8_t ridge_color = 0;  // also distant mountains
+};
+
+/** The main loop of a rift is in memory */
+bool is_rift_code(uint8_t const* ram);
+bool is_rift_paused(uint8_t const* ram);
+
+RiftFrame read_rift_frame(c64_t const& sys);
+uint8_t rift_sky_color(uint8_t const* ram);
+
+/** Column major matrix for (x, y, height, 1) that gives the picture the same
+    projection as the game */
+void rift_matrix(RiftCamera const& camera, float matrix[16]);
+
+/** Moves the camera smoothly from one of the game's pictures to the next */
+class RiftMotion
+{
+public:
+  /** Camera for the given time, frame is the latest picture of the game */
+  RiftCamera update(RiftFrame const& frame, double time);
+  void reset() { m_serial = 0; }
+
+private:
+  unsigned m_serial = 0;
+  double m_start_time = 0;
+  double m_duration = 0;
+  double m_frame_time = 0;
+  RiftCamera m_from;
+  RiftCamera m_to;
+  RiftCamera m_shown;
+};
+
+/** Mesh of a whole rift */
+class Landscape
+{
+public:
+  static constexpr int DETAIL = 8;      // vertices per cell
+  static constexpr int CHUNK = 8;       // cells per chunk
+  static constexpr int MIN_X = 56;      // the map is 64 to 127
+  static constexpr int MIN_Y = -9;      // the map is -1 to 46
+  static constexpr int CHUNKS_X = 10;
+  static constexpr int CHUNKS_Y = 8;
+  static constexpr int WIDTH = CHUNKS_X * CHUNK * DETAIL + 1;
+  static constexpr int HEIGHT = CHUNKS_Y * CHUNK * DETAIL + 1;
+
+  /** Rebuild if map or hulks are different, returns true if so */
+  bool update(uint8_t const* ram);
+
+  /** WIDTH * HEIGHT heights, row by row */
+  std::vector<float> const& heights() const { return m_heights; }
+
+private:
+  void build(uint8_t const* ram);
+
+  std::vector<uint8_t> m_source;
+  std::vector<float> m_heights;
+};
+
+/** Height of a map cell as used by the game */
+int rift_cell_height(uint8_t const* ram, int x, int y);

@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+
+#include "renderer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+#include <epoxy/gl.h>
+
+namespace {
+
+constexpr float VIEW_DISTANCE = 20; // cells
+constexpr int INDICES_PER_CHUNK = (Landscape::CHUNK * Landscape::DETAIL) *
+                                  (Landscape::CHUNK * Landscape::DETAIL) * 6;
+
+// The C64 picture. In the overlay pass only what is not landscape: sprites, and
+// anything that does not have one of the three colors of the landscape.
+constexpr char PICTURE_VERTEX[] = R"(#version 330 core
+out vec2 uv;
+void main()
+{
+  uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  gl_Position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+}
+)";
+
+constexpr char PICTURE_FRAGMENT[] = R"(#version 330 core
+uniform usampler2D picture;
+uniform vec3 palette[16];
+uniform vec4 area;          // x, y, width, height in the picture
+uniform bool overlay;
+uniform uvec3 landscape;    // colors
+uniform float yaw;          // how far the camera has turned past the picture
+uniform vec2 tilt;          // lines, lines per side/depth
+in vec2 uv;
+out vec4 color;
+
+const uint FIRST_OBJECT = 3u; // tags: 0 no sprite, 1 crosshair, 2 instruments
+
+uint fetch(vec2 pos)
+{
+  if (pos.x < 0.0 || pos.y < 0.0 || pos.x >= area.z || pos.y >= area.w) {
+    return 0u;
+  }
+  return texelFetch(picture, ivec2(area.xy + pos), 0).r;
+}
+
+void main()
+{
+  vec2 pos = uv * area.zw;
+  if (!overlay) {
+    color = vec4(palette[fetch(pos) & 15u], 1.0);
+    return;
+  }
+
+  uint pixel = fetch(pos);
+  uint tag = pixel >> 4;
+  if (tag == 0u ? all(notEqual(uvec3(pixel), landscape)) : tag < FIRST_OBJECT) {
+    color = vec4(palette[pixel & 15u], 1.0);
+    return;
+  }
+
+  // Objects are as old as the picture, turn them with the camera
+  float ratio = tan(atan((pos.x - 160.0) / 192.0) + yaw);
+  pixel = fetch(vec2(160.0 + ratio * 192.0, pos.y + tilt.x + tilt.y * ratio));
+  if (pixel >> 4 < FIRST_OBJECT) {
+    discard;
+  }
+  color = vec4(palette[pixel & 15u], 1.0);
+}
+)";
+
+constexpr char LANDSCAPE_VERTEX[] = R"(#version 330 core
+layout(location = 0) in float height;
+uniform mat4 matrix;
+uniform ivec4 grid;         // width in vertices, detail, first cell x and y
+uniform vec2 origin;         // camera
+out vec3 position;          // cells, relative to the camera to keep precision
+out float depth;
+void main()
+{
+  vec2 cell = vec2(grid.zw) + vec2(gl_VertexID % grid.x, gl_VertexID / grid.x) / float(grid.y);
+  position = vec3(cell - origin, height / 128.0);
+  gl_Position = matrix * vec4(cell, height, 1.0);
+  depth = gl_Position.w;
+}
+)";
+
+constexpr char LANDSCAPE_FRAGMENT[] = R"(#version 330 core
+uniform vec3 ground;
+uniform vec3 ridge;
+uniform vec3 sky;
+uniform float view_distance;
+uniform vec2 origin;
+in vec3 position;
+in float depth;
+out vec4 color;
+void main()
+{
+  // Three shades by distance like in the game, with soft transitions
+  vec3 shade = mix(ground, ridge, smoothstep(2.5, 6.5, depth));
+
+  // Some light from the side to give the mountains a shape
+  vec3 normal = normalize(cross(dFdx(position), dFdy(position)));
+  normal *= sign(normal.z);
+  shade *= 1.0 + 0.30 * dot(normal.xy, normalize(vec2(-0.8, 0.6)));
+
+  // Outlines of the cells, never more than half of the area
+  vec2 width = fwidth(position.xy);
+  vec2 line = abs(fract(position.xy + fract(origin) + 0.5) - 0.5) / max(width, 1e-5);
+  float outline = clamp(1.3 - min(line.x, line.y), 0.0, 1.0);
+  outline *= 1.0 - smoothstep(0.1, 0.4, max(width.x, width.y));
+  shade = mix(shade, ridge, outline);
+
+  color = vec4(mix(shade, sky, smoothstep(6.0, view_distance, depth)), 1.0);
+}
+)";
+
+unsigned compile(GLenum type, char const* source)
+{
+  unsigned const shader = glCreateShader(type);
+  glShaderSource(shader, 1, &source, nullptr);
+  glCompileShader(shader);
+  int ok = 0;
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    std::array<char, 2048> log{};
+    glGetShaderInfoLog(shader, log.size(), nullptr, log.data());
+    glDeleteShader(shader);
+    throw std::runtime_error("shader: " + std::string(log.data()));
+  }
+  return shader;
+}
+
+unsigned link(char const* vertex_source, char const* fragment_source)
+{
+  unsigned const vertex = compile(GL_VERTEX_SHADER, vertex_source);
+  unsigned const fragment = compile(GL_FRAGMENT_SHADER, fragment_source);
+  unsigned const program = glCreateProgram();
+  glAttachShader(program, vertex);
+  glAttachShader(program, fragment);
+  glLinkProgram(program);
+  glDeleteShader(vertex);
+  glDeleteShader(fragment);
+  int ok = 0;
+  glGetProgramiv(program, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    std::array<char, 2048> log{};
+    glGetProgramInfoLog(program, log.size(), nullptr, log.data());
+    glDeleteProgram(program);
+    throw std::runtime_error("shader: " + std::string(log.data()));
+  }
+  return program;
+}
+
+std::array<float, 3> to_rgb(uint32_t rgba)
+{
+  return {static_cast<float>(rgba & 0xff) / 255.0f, static_cast<float>(rgba >> 8 & 0xff) / 255.0f,
+          static_cast<float>(rgba >> 16 & 0xff) / 255.0f};
+}
+
+} // namespace
+
+Renderer::Renderer()
+{
+  if (epoxy_gl_version() < 33) {
+    throw std::runtime_error("OpenGL 3.3 is needed");
+  }
+  m_picture_program = link(PICTURE_VERTEX, PICTURE_FRAGMENT);
+  m_landscape_program = link(LANDSCAPE_VERTEX, LANDSCAPE_FRAGMENT);
+
+  glGenTextures(1, &m_picture);
+  glBindTexture(GL_TEXTURE_2D, m_picture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glGenVertexArrays(1, &m_empty_vao);
+
+  // Chunks are consecutive so each can be drawn on its own
+  constexpr int QUADS = Landscape::CHUNK * Landscape::DETAIL;
+  std::vector<uint32_t> indices;
+  indices.reserve(static_cast<size_t>(INDICES_PER_CHUNK) * Landscape::CHUNKS_X *
+                  Landscape::CHUNKS_Y);
+  for (int chunk = 0; chunk < Landscape::CHUNKS_X * Landscape::CHUNKS_Y; ++chunk) {
+    int const x0 = chunk % Landscape::CHUNKS_X * QUADS;
+    int const y0 = chunk / Landscape::CHUNKS_X * QUADS;
+    for (int y = y0; y < y0 + QUADS; ++y) {
+      for (int x = x0; x < x0 + QUADS; ++x) {
+        auto const i = static_cast<uint32_t>(y * Landscape::WIDTH + x);
+        constexpr auto ROW = static_cast<uint32_t>(Landscape::WIDTH);
+        indices.insert(indices.end(), {i, i + 1, i + ROW, i + 1, i + ROW + 1, i + ROW});
+      }
+    }
+  }
+  glGenVertexArrays(1, &m_vao);
+  glBindVertexArray(m_vao);
+  glGenBuffers(1, &m_heights);
+  glBindBuffer(GL_ARRAY_BUFFER, m_heights);
+  glVertexAttribPointer(0, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glEnableVertexAttribArray(0);
+  glGenBuffers(1, &m_indices);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indices);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+               static_cast<GLsizeiptr>(indices.size() * sizeof(indices[0])), indices.data(),
+               GL_STATIC_DRAW);
+  glBindVertexArray(0);
+}
+
+Renderer::~Renderer()
+{
+  glDeleteBuffers(1, &m_indices);
+  glDeleteBuffers(1, &m_heights);
+  glDeleteVertexArrays(1, &m_vao);
+  glDeleteVertexArrays(1, &m_empty_vao);
+  glDeleteTextures(1, &m_picture);
+  glDeleteProgram(m_landscape_program);
+  glDeleteProgram(m_picture_program);
+}
+
+void Renderer::update_mesh(uint8_t const* ram)
+{
+  if (m_landscape.update(ram)) {
+    auto const& heights = m_landscape.heights();
+    glBindBuffer(GL_ARRAY_BUFFER, m_heights);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(heights.size() * sizeof(float)),
+                 heights.data(), GL_STATIC_DRAW);
+  }
+}
+
+void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
+{
+  update_mesh(machine.sys().ram);
+
+  RiftFrame const& frame = machine.rift_frame();
+  auto const sky = to_rgb(machine.palette()[rift_sky_color(machine.sys().ram)]);
+  auto const ground = to_rgb(machine.palette()[frame.ground_color]);
+  auto const ridge = to_rgb(machine.palette()[frame.ridge_color]);
+
+  glClearColor(sky[0], sky[1], sky[2], 1);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  glEnable(GL_DEPTH_TEST);
+
+  unsigned const program = m_landscape_program;
+  glUseProgram(program);
+  std::array<float, 16> matrix{};
+  rift_matrix(camera, matrix.data());
+  glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE, matrix.data());
+  glUniform4i(glGetUniformLocation(program, "grid"), Landscape::WIDTH, Landscape::DETAIL,
+              Landscape::MIN_X, Landscape::MIN_Y);
+  glUniform2f(glGetUniformLocation(program, "origin"), static_cast<float>(camera.x),
+              static_cast<float>(camera.y));
+  glUniform3fv(glGetUniformLocation(program, "sky"), 1, sky.data());
+  glUniform3fv(glGetUniformLocation(program, "ground"), 1, ground.data());
+  glUniform3fv(glGetUniformLocation(program, "ridge"), 1, ridge.data());
+  glUniform1f(glGetUniformLocation(program, "view_distance"), VIEW_DISTANCE);
+
+  glBindVertexArray(m_vao);
+  for (int y = 0; y < Landscape::CHUNKS_Y; ++y) {
+    for (int x = 0; x < Landscape::CHUNKS_X; ++x) {
+      double const x0 = Landscape::MIN_X + x * Landscape::CHUNK;
+      double const y0 = Landscape::MIN_Y + y * Landscape::CHUNK;
+      double const dx = camera.x - std::clamp(camera.x, x0, x0 + Landscape::CHUNK);
+      double const dy = camera.y - std::clamp(camera.y, y0, y0 + Landscape::CHUNK);
+      if (std::hypot(dx, dy) > VIEW_DISTANCE * 1.4) { // the corners are further away
+        continue;
+      }
+      size_t const first = static_cast<size_t>(y * Landscape::CHUNKS_X + x) * INDICES_PER_CHUNK;
+      glDrawElements(GL_TRIANGLES, INDICES_PER_CHUNK, GL_UNSIGNED_INT,
+                     reinterpret_cast<void const*>(first * sizeof(uint32_t)));
+    }
+  }
+  glDisable(GL_DEPTH_TEST);
+}
+
+void Renderer::draw(Machine const& machine, std::optional<RiftCamera> const& camera, int width,
+                    int height)
+{
+  int const picture_width = machine.width();
+  int const picture_height = machine.height();
+
+  machine.render_indexed(m_pixels);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, m_picture);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, picture_width, picture_height, 0, GL_RED_INTEGER,
+               GL_UNSIGNED_BYTE, m_pixels.data());
+
+  // Letterbox
+  float const aspect_width = static_cast<float>(picture_width) * PIXEL_ASPECT;
+  float const scale = std::min(static_cast<float>(width) / aspect_width,
+                               static_cast<float>(height) / static_cast<float>(picture_height));
+  float const scale_x = scale * PIXEL_ASPECT;
+  float const left = (static_cast<float>(width) - aspect_width * scale) / 2;
+  float const top =
+    (static_cast<float>(height) - static_cast<float>(picture_height) * scale) / 2;
+
+  /** Set the viewport to an area of the picture, gives the area on whole pixels */
+  auto const set_area = [&](int x, int y, int w, int h) {
+    int const x0 = static_cast<int>(std::lround(left + static_cast<float>(x) * scale_x));
+    int const x1 = static_cast<int>(std::lround(left + static_cast<float>(x + w) * scale_x));
+    int const y0 = static_cast<int>(std::lround(top + static_cast<float>(y) * scale));
+    int const y1 = static_cast<int>(std::lround(top + static_cast<float>(y + h) * scale));
+    glViewport(x0, height - y1, x1 - x0, y1 - y0);
+    glScissor(x0, height - y1, x1 - x0, y1 - y0);
+    glUniform4f(glGetUniformLocation(m_picture_program, "area"), static_cast<float>(x),
+                static_cast<float>(y), static_cast<float>(w), static_cast<float>(h));
+  };
+
+  glDisable(GL_SCISSOR_TEST);
+  glViewport(0, 0, width, height);
+  glClearColor(0, 0, 0, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+
+  unsigned const program = m_picture_program;
+  glUseProgram(program);
+  std::array<std::array<float, 3>, 16> palette{};
+  std::transform(machine.palette(), machine.palette() + 16, palette.begin(), to_rgb);
+  glUniform3fv(glGetUniformLocation(program, "palette"), 16, palette[0].data());
+  glUniform1i(glGetUniformLocation(program, "picture"), 0);
+  glUniform1i(glGetUniformLocation(program, "overlay"), 0);
+  set_area(0, 0, picture_width, picture_height);
+  glBindVertexArray(m_empty_vao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+  if (camera) {
+    set_area(VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT);
+    glEnable(GL_SCISSOR_TEST);
+    draw_landscape(machine, *camera);
+
+    RiftFrame const& frame = machine.rift_frame();
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "overlay"), 1);
+    glUniform3ui(glGetUniformLocation(program, "landscape"),
+                 rift_sky_color(machine.sys().ram), frame.ground_color, frame.ridge_color);
+    glUniform1f(glGetUniformLocation(program, "yaw"),
+                static_cast<float>(std::remainder(camera->heading - frame.camera.heading,
+                                                  2 * 3.14159265358979)));
+    glUniform2f(glGetUniformLocation(program, "tilt"),
+                static_cast<float>(camera->tilt - frame.camera.tilt),
+                static_cast<float>(camera->roll - frame.camera.roll));
+    glBindVertexArray(m_empty_vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisable(GL_SCISSOR_TEST);
+  }
+  glBindVertexArray(0);
+}

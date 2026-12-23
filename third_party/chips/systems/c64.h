@@ -643,7 +643,10 @@ static uint64_t _c64_tick(c64_t* sys, uint64_t pins) {
     */
     {
         // cassette port READ pin is connected to CIA-1 FLAG pin
-        const uint8_t pa = ~(sys->kbd_joy2_mask|sys->joy_joy2_mask);
+        // koronisrift: the keyboard can also be scanned from port B to port A. Only
+        // what port B drives counts, a key would hold itself down otherwise.
+        const uint8_t pb_low = ~sys->cia_1.pb.reg & sys->cia_1.pb.ddr;
+        const uint8_t pa = ~(kbd_test_lines(&sys->kbd, pb_low) | sys->kbd_joy2_mask | sys->joy_joy2_mask);
         const uint8_t pb = ~(kbd_scan_columns(&sys->kbd) | sys->kbd_joy1_mask | sys->joy_joy1_mask);
         M6526_SET_PAB(cia1_pins, pa, pb);
         if (sys->cas_port & C64_CASPORT_READ) {

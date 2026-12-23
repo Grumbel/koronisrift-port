@@ -1,12 +1,23 @@
 # Koronis Rift
 
 Runs the Commodore 64 version of Koronis Rift (Lucasfilm Games, 1985) on
-Linux, written in C++20 with SDL3.
+Linux, written in C++20 with SDL3 and OpenGL 3.3.
 
 The original program runs on an emulated 6510, VIC-II, SID and CIA from
 [floooh/chips](https://github.com/floooh/chips). Disk access is native: the
 KERNAL calls the game loads and saves with are intercepted and served straight
 from the `.d64` image, so there is no 1541 emulation and no loading time.
+
+## Graphics
+
+The landscape of the rifts is drawn with OpenGL: the game's map, camera and
+colors, but in the resolution of the window, with a longer view distance and
+smooth motion. Everything else is the original picture, including the sprites
+in the landscape. F2 switches to the original graphics and back at any time,
+`--original` starts with them. The game itself is the same either way.
+
+As the view is longer than in the original, mountains can be seen that the
+original does not show yet.
 
 ## Running
 
@@ -25,6 +36,7 @@ all options.
 | Ctrl             | Fire, also gamepad south button      |
 | Space            | Pause                                |
 | Escape           | RUN/STOP, quits the game when paused |
+| F2               | New or original graphics, also gamepad back button |
 | Tab              | Fast forward while held              |
 | F9               | Swap joystick port                   |
 | F11              | Fullscreen                           |
@@ -58,6 +70,8 @@ repository:
     # compare the game's terrain with our model of it, or print the map
     tools/terrain.py rift.bin
     tools/terrain.py --map rift.bin
+
+`gl:FILE.ppm` instead of `shot:` gives a screenshot of the new graphics.
 
 The files on the disk:
 

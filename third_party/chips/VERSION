@@ -1,3 +1,5 @@
 https://github.com/floooh/chips
 7ef8776f637a6424ac615da64de6b968b06de791
-Unmodified; only the headers needed for the C64.
+Only the headers needed for the C64. Local changes, marked with "koronisrift":
+- m6569.h: the high nibble of framebuffer pixels has the number of the sprite + 1
+- c64.h: keyboard scan from CIA-1 port B to port A, the game reads Space that way

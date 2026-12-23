@@ -8,6 +8,7 @@
 
 #include "chips.h"
 #include "drive.hpp"
+#include "rift.hpp"
 #include "trace.hpp"
 
 struct Roms
@@ -36,6 +37,18 @@ public:
 
   void run(double seconds);
 
+  /** Run until the picture is complete */
+  void run_frame();
+
+  /** Emulated seconds since the start */
+  double time() const { return static_cast<double>(m_ticks) / C64_FREQUENCY; }
+
+  /** What the visible picture of a rift shows, serial 0 if there was none yet */
+  RiftFrame const& rift_frame() const { return m_rift; }
+
+  /** The visible picture shows a rift */
+  bool in_rift() const;
+
   /** Run until the instruction at addr in RAM is about to be executed, false
       if that does not happen within the given time */
   bool run_until(uint16_t addr, double seconds);
@@ -50,6 +63,13 @@ public:
 
   int width() const;
   int height() const;
+  /** Current picture as width * height palette indices, with the number of the
+      sprite + 1 in the high nibble */
+  void render_indexed(std::vector<uint8_t>& pixels) const;
+
+  /** 16 RGBA colors */
+  uint32_t const* palette() const;
+
   /** Current picture as width * height RGBA bytes */
   void render(std::vector<uint32_t>& pixels) const;
 
@@ -71,10 +91,17 @@ private:
   AudioCallback m_audio;
   std::unique_ptr<c64_t> m_sys;
   Trace* m_trace = nullptr;
+  RiftFrame m_rift;
+  RiftFrame m_rift_pending;
+  uint64_t m_ticks = 0;
+  uint16_t m_raster = 0;
+  bool m_stop_at_frame = false;
+  bool m_frame_done = false;
   double m_debt_us = 0;
   uint16_t m_trap = 0;
   int m_break = -1;
   bool m_break_hit = false;
+  bool m_trapped = false;
   bool m_stopped = false;
   bool m_verbose = false;
 };

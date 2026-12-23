@@ -110,3 +110,21 @@ half of the length, which makes the jagged slopes.
 of a ridge line, and raises it. Copies after 8, 20 and 42 edges at `$CF00`,
 `$CF50` and `$CFA0` are the skylines of three distances. The filler uses only the
 last copy and the final line: ground, distant mountains and sky.
+
+## New landscape
+
+`src/rift.cpp` reads the camera when the main loop has finished a picture
+(`$08CE`) and uses it from when the interrupt shows it (`$2267`). Between two
+pictures the camera is interpolated, so the new view is up to one picture of
+the game behind.
+
+The view is 320x96 pixels at 32, 84 of the 392x272 picture. The emulated
+VIC-II marks which sprite a pixel is from. On top of the new landscape are
+drawn:
+
+- Sprite 0, the crosshair, and sprite 1, the dot on the radar, unchanged.
+- The other sprites, objects in the world, turned with the camera.
+- All pixels that have none of the three colors of the landscape.
+
+Sky, ground and ridge colors are taken from the game: `$FF8B` (`$FF6C` while
+`$FF6A` counts down a flash), color RAM and screen RAM of the view.

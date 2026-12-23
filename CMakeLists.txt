@@ -13,22 +13,32 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(koronis_core STATIC
-  src/chips.c src/d64.cpp src/drive.cpp src/machine.cpp src/trace.cpp)
+  src/chips.c src/d64.cpp src/drive.cpp src/machine.cpp src/rift.cpp
+  src/trace.cpp)
 target_include_directories(koronis_core PUBLIC src)
 target_include_directories(koronis_core SYSTEM PUBLIC third_party/chips)
 target_compile_options(koronis_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
+find_package(SDL3 REQUIRED CONFIG)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+add_library(koronis_gl STATIC src/gl_window.cpp src/renderer.cpp)
+target_compile_options(koronis_gl PRIVATE -Wall -Wextra)
+target_link_libraries(koronis_gl PUBLIC koronis_core SDL3::SDL3 PkgConfig::EPOXY)
+
 add_executable(koronis-headless src/headless.cpp)
 target_compile_options(koronis-headless PRIVATE -Wall -Wextra)
-target_link_libraries(koronis-headless PRIVATE koronis_core)
+target_link_libraries(koronis-headless PRIVATE koronis_gl)
 
-find_package(SDL3 REQUIRED CONFIG)
 add_executable(koronisrift src/main.cpp)
 target_compile_options(koronisrift PRIVATE -Wall -Wextra)
-target_link_libraries(koronisrift PRIVATE koronis_core SDL3::SDL3)
+target_link_libraries(koronisrift PRIVATE koronis_gl)
 install(TARGETS koronisrift RUNTIME DESTINATION bin)
 
 enable_testing()
 add_executable(test_drive tests/test_drive.cpp)
 target_link_libraries(test_drive PRIVATE koronis_core)
 add_test(NAME drive COMMAND test_drive)
+add_executable(test_rift tests/test_rift.cpp)
+target_link_libraries(test_rift PRIVATE koronis_core)
+add_test(NAME rift COMMAND test_rift)
