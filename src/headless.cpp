@@ -15,6 +15,8 @@
 
 #include "gl_window.hpp"
 #include "machine.hpp"
+#include "menu.hpp"
+#include "overlay.hpp"
 #include "renderer.hpp"
 
 namespace {
@@ -32,6 +34,10 @@ constexpr char USAGE[] =
   "                  the letters u d l r (D-pad) a (fire) x (action)\n"
   "  shot:FILE.ppm   Write a screenshot\n"
   "  gl:FILE.ppm     Write a screenshot of the new graphics, uses OpenGL\n"
+  "  size:WIDTHxHEIGHT  Size of these screenshots, before the first one\n"
+  "  distance:original or distance:far  View distance of these screenshots\n"
+  "  menu:KEYS[:FILE.ppm]  Open the menu, use it with the keys u d l r (move)\n"
+  "                  a (confirm) b (back) and write a screenshot\n"
   "  ram:FILE        Write the 64 KiB RAM\n"
   "  trace:SECONDS:FILE  Run and record the executed code, see trace.hpp\n"
   "  colors:N        Fail unless the screen has at least N colors\n";
@@ -55,13 +61,16 @@ void write_ppm(Machine const& machine, std::string const& path)
 /** Offscreen window for the new graphics, created when it is needed */
 struct GlOutput
 {
-  static constexpr int WIDTH = 1101;
-  static constexpr int HEIGHT = 816;
-  GlWindow window{"koronis-headless", WIDTH, HEIGHT, SDL_WINDOW_HIDDEN};
+  static inline int width = 1101;
+  static inline int height = 816;
+  GlWindow window{"koronis-headless", width, height, SDL_WINDOW_HIDDEN};
   Renderer renderer;
+  Overlay overlay;
 };
 
-void write_gl_ppm(Machine const& machine, std::string const& path)
+Settings g_settings;
+
+void write_gl_ppm(Machine const& machine, std::string const& path, Menu const* menu = nullptr)
 {
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     throw std::runtime_error(SDL_GetError());
@@ -71,16 +80,22 @@ void write_gl_ppm(Machine const& machine, std::string const& path)
   if (machine.in_rift()) {
     view = machine.rift_frame().view;
   }
-  output.renderer.draw(machine, view, GlOutput::WIDTH, GlOutput::HEIGHT);
+  int const width = GlOutput::width;
+  int const height = GlOutput::height;
+  output.renderer.set_original_distance(g_settings.original_distance);
+  output.renderer.draw(machine, view, width, height);
+  if (menu) {
+    output.overlay.draw(*menu, machine, width, height);
+  }
 
-  constexpr size_t ROW = static_cast<size_t>(GlOutput::WIDTH) * 3;
-  std::vector<char> pixels(ROW * GlOutput::HEIGHT);
+  size_t const row = static_cast<size_t>(width) * 3;
+  std::vector<char> pixels(row * static_cast<size_t>(height));
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  glReadPixels(0, 0, GlOutput::WIDTH, GlOutput::HEIGHT, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+  glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
   std::ofstream out(path, std::ios::binary);
-  out << "P6 " << GlOutput::WIDTH << ' ' << GlOutput::HEIGHT << " 255\n";
-  for (size_t y = GlOutput::HEIGHT; y-- > 0;) {
-    out.write(pixels.data() + y * ROW, ROW);
+  out << "P6 " << width << ' ' << height << " 255\n";
+  for (size_t y = static_cast<size_t>(height); y-- > 0;) {
+    out.write(pixels.data() + y * row, static_cast<std::streamsize>(row));
   }
   if (!out.flush()) {
     throw std::runtime_error("cannot write " + path);
@@ -95,7 +110,28 @@ size_t count_colors(Machine const& machine)
   return static_cast<size_t>(std::ranges::unique(pixels).begin() - pixels.begin());
 }
 
-void execute(Machine& machine, std::string const& command)
+void use_menu(Machine& machine, std::string const& save_dir, std::string const& arg)
+{
+  auto const colon = arg.find(':');
+  Menu menu(SaveStates(std::filesystem::path(save_dir) / "states"), machine, g_settings);
+  menu.open();
+  for (char const key : arg.substr(0, colon)) {
+    switch (key) {
+    case 'u': menu.input(Menu::Input::UP); break;
+    case 'd': menu.input(Menu::Input::DOWN); break;
+    case 'l': menu.input(Menu::Input::LEFT); break;
+    case 'r': menu.input(Menu::Input::RIGHT); break;
+    case 'a': menu.input(Menu::Input::CONFIRM); break;
+    case 'b': menu.input(Menu::Input::BACK); break;
+    default: throw std::runtime_error("bad menu key");
+    }
+  }
+  if (colon != arg.npos) {
+    write_gl_ppm(machine, arg.substr(colon + 1), menu.is_open() ? &menu : nullptr);
+  }
+}
+
+void execute(Machine& machine, std::string const& save_dir, std::string const& command)
 {
   auto const colon = command.find(':');
   std::string const verb = command.substr(0, colon);
@@ -145,6 +181,17 @@ void execute(Machine& machine, std::string const& command)
   } else if (verb == "gl") {
     machine.run_frame();
     write_gl_ppm(machine, arg);
+  } else if (verb == "size") {
+    if (sscanf(arg.c_str(), "%dx%d", &GlOutput::width, &GlOutput::height) != 2) {
+      throw std::runtime_error("bad size: " + arg);
+    }
+  } else if (verb == "distance") {
+    if (arg != "original" && arg != "far") {
+      throw std::runtime_error("bad distance: " + arg);
+    }
+    g_settings.original_distance = arg == "original";
+  } else if (verb == "menu") {
+    use_menu(machine, save_dir, arg);
   } else if (verb == "ram") {
     std::ofstream(arg, std::ios::binary)
       .write(reinterpret_cast<char const*>(machine.sys().ram), sizeof(machine.sys().ram));
@@ -170,7 +217,7 @@ try {
   machine.set_verbose(true);
   machine.autostart("KORONIS RIFT+");
   for (int i = 4; i < argc; ++i) {
-    execute(machine, argv[i]);
+    execute(machine, argv[3], argv[i]);
   }
   return EXIT_SUCCESS;
 } catch (std::exception const& err) {

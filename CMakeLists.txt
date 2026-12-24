@@ -13,8 +13,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(koronis_core STATIC
-  src/chips.c src/d64.cpp src/drive.cpp src/machine.cpp src/rift.cpp
-  src/rift_controls.cpp src/shapes.cpp src/trace.cpp)
+  src/chips.c src/d64.cpp src/drive.cpp src/legend.cpp src/machine.cpp src/menu.cpp
+  src/rift.cpp src/rift_controls.cpp src/savestates.cpp src/shapes.cpp src/trace.cpp)
 target_include_directories(koronis_core PUBLIC src)
 target_include_directories(koronis_core SYSTEM PUBLIC third_party/chips)
 target_compile_options(koronis_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
@@ -22,7 +22,7 @@ target_compile_options(koronis_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wex
 find_package(SDL3 REQUIRED CONFIG)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
-add_library(koronis_gl STATIC src/gl_window.cpp src/renderer.cpp)
+add_library(koronis_gl STATIC src/gl_window.cpp src/overlay.cpp src/renderer.cpp)
 target_compile_options(koronis_gl PRIVATE -Wall -Wextra)
 target_link_libraries(koronis_gl PUBLIC koronis_core SDL3::SDL3 PkgConfig::EPOXY)
 
@@ -45,3 +45,6 @@ add_test(NAME rift COMMAND test_rift)
 add_executable(test_controls tests/test_controls.cpp)
 target_link_libraries(test_controls PRIVATE koronis_core)
 add_test(NAME controls COMMAND test_controls)
+add_executable(test_menu tests/test_menu.cpp)
+target_link_libraries(test_menu PRIVATE koronis_core)
+add_test(NAME menu COMMAND test_menu)

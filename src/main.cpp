@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <tuple>
 #include <utility>
@@ -18,6 +20,8 @@
 
 #include "gl_window.hpp"
 #include "machine.hpp"
+#include "menu.hpp"
+#include "overlay.hpp"
 #include "renderer.hpp"
 
 namespace {
@@ -46,9 +50,9 @@ constexpr char USAGE[] =
   "\n"
   "Keys: Cursor keys and Ctrl are the joystick, Escape is RUN/STOP, other keys\n"
   "are typed. F2: switch between new and original graphics, Tab: fast forward,\n"
-  "F9: swap joystick port, F11: fullscreen\n"
+  "F9: swap joystick port, F10: menu, F11: fullscreen\n"
   "Gamepad: left stick drives, right stick aims, A shoots, D-pad and X use the\n"
-  "buttons, Start: pause, Back: like F2\n";
+  "buttons, Start: menu, Back: like F2\n";
 
 struct Options
 {
@@ -201,6 +205,62 @@ PadState gamepad_state(SDL_Gamepad* pad)
   return state;
 }
 
+std::optional<Menu::Input> menu_input(SDL_Keycode key)
+{
+  switch (key) {
+    case SDLK_UP: return Menu::Input::UP;
+    case SDLK_DOWN: return Menu::Input::DOWN;
+    case SDLK_LEFT: return Menu::Input::LEFT;
+    case SDLK_RIGHT: return Menu::Input::RIGHT;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE:
+    case SDLK_LCTRL:
+    case SDLK_RCTRL: return Menu::Input::CONFIRM;
+    case SDLK_ESCAPE:
+    case SDLK_BACKSPACE: return Menu::Input::BACK;
+    default: return std::nullopt;
+  }
+}
+
+std::optional<Menu::Input> menu_input(SDL_GamepadButton button)
+{
+  switch (button) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return Menu::Input::UP;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return Menu::Input::DOWN;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return Menu::Input::LEFT;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return Menu::Input::RIGHT;
+    case SDL_GAMEPAD_BUTTON_SOUTH: return Menu::Input::CONFIRM;
+    case SDL_GAMEPAD_BUTTON_EAST: return Menu::Input::BACK;
+    default: return std::nullopt;
+  }
+}
+
+constexpr std::string_view ORIGINAL_DISTANCE = "original_distance=1";
+
+Settings load_settings(std::filesystem::path const& path)
+{
+  Settings settings;
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);) {
+    if (line == ORIGINAL_DISTANCE) {
+      settings.original_distance = true;
+    }
+  }
+  return settings;
+}
+
+void save_settings(std::filesystem::path const& path, Settings const& settings)
+{
+  std::error_code ec;
+  std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream out(path);
+  out << (settings.original_distance ? ORIGINAL_DISTANCE : "original_distance=0") << '\n';
+  if (!out.flush()) {
+    SDL_Log("Cannot write %s", path.c_str());
+  }
+}
+
 class App
 {
 public:
@@ -208,7 +268,11 @@ public:
   void run();
 
 private:
+  App(Options const& opts, std::filesystem::path const& save_dir);
   void handle_event(SDL_Event const& event);
+  void handle_menu_event(SDL_Event const& event);
+  void open_menu();
+  void after_menu();
   void update(double elapsed);
   void draw(double elapsed);
   void queue_audio(float const* samples, int count);
@@ -222,9 +286,16 @@ private:
   double m_pending = 0;
 
   Handle<SDL_AudioStream> m_audio;
+  std::filesystem::path m_settings_path;
+  Settings m_settings;
   Machine m_machine;
+  Menu m_menu;
+  std::vector<int> m_c64_keys; // held down
+  bool m_pad_blocked = false;  // until everything was released after the menu
+  bool m_stick_moved = false;  // in the menu
   GlWindow m_window;
   Renderer m_renderer;
+  Overlay m_overlay;
   RiftMotion m_motion;
   double m_clock = 0; // emulated time as shown
   std::vector<Handle<SDL_Gamepad>> m_gamepads;
@@ -239,11 +310,16 @@ std::string default_save_dir()
 }
 
 App::App(Options const& opts)
+  : App(opts, opts.save_dir.empty() ? default_save_dir() : opts.save_dir)
+{}
+
+App::App(Options const& opts, std::filesystem::path const& save_dir)
   : m_original(opts.original),
-    m_machine(Roms::load(opts.rom_dir),
-              Drive(D64(read_file(opts.disk)),
-                    opts.save_dir.empty() ? default_save_dir() : opts.save_dir),
-              SAMPLE_RATE, [this](float const* s, int n) { queue_audio(s, n); }),
+    m_settings_path(save_dir / "settings.txt"),
+    m_settings(load_settings(m_settings_path)),
+    m_machine(Roms::load(opts.rom_dir), Drive(D64(read_file(opts.disk)), save_dir), SAMPLE_RATE,
+              [this](float const* s, int n) { queue_audio(s, n); }),
+    m_menu(SaveStates(save_dir / "states"), m_machine, m_settings),
     m_window("Koronis Rift", WINDOW_WIDTH, WINDOW_HEIGHT,
              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0))
@@ -283,8 +359,80 @@ double App::queued_audio() const
          SAMPLE_RATE;
 }
 
+void App::open_menu()
+{
+  // Nobody tells the game later that these were released
+  for (int const key : std::exchange(m_c64_keys, {})) {
+    m_machine.key_up(key);
+  }
+  m_keys = 0;
+  m_warp = false;
+  m_stick_moved = false;
+  m_menu.open();
+}
+
+void App::after_menu()
+{
+  if (m_menu.take_loaded()) {
+    m_motion.reset();
+    m_clock = m_machine.time();
+    if (m_audio) {
+      SDL_ClearAudioStream(m_audio.get());
+    }
+  }
+  if (!m_menu.is_open()) {
+    m_pad_blocked = true;
+    save_settings(m_settings_path, m_settings);
+  }
+}
+
+void App::handle_menu_event(SDL_Event const& event)
+{
+  constexpr int STICK_ON = 20000;
+  constexpr int STICK_OFF = 10000;
+
+  std::optional<Menu::Input> input;
+  if (event.type == SDL_EVENT_KEY_DOWN) {
+    if (event.key.key == SDLK_F10 && !event.key.repeat) {
+      m_menu.close();
+    }
+    input = menu_input(event.key.key);
+    if (event.key.repeat && (input == Menu::Input::CONFIRM || input == Menu::Input::BACK)) {
+      input.reset();
+    }
+  } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+    if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
+      m_menu.close();
+    }
+    input = menu_input(static_cast<SDL_GamepadButton>(event.gbutton.button));
+  } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+             event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+    int const value = event.gaxis.value;
+    if (!m_stick_moved && std::abs(value) > STICK_ON) {
+      m_stick_moved = true;
+      input = value > 0 ? Menu::Input::DOWN : Menu::Input::UP;
+    } else if (std::abs(value) < STICK_OFF) {
+      m_stick_moved = false;
+    }
+  }
+  if (input) {
+    m_menu.input(*input);
+  }
+  after_menu();
+}
+
 void App::handle_event(SDL_Event const& event)
 {
+  bool const toggles_fullscreen =
+    event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11;
+  if (m_menu.is_open() && !toggles_fullscreen &&
+      (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP ||
+       event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
+       event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)) {
+    handle_menu_event(event);
+    return;
+  }
+
   switch (event.type) {
     case SDL_EVENT_QUIT:
       m_quit = true;
@@ -303,6 +451,10 @@ void App::handle_event(SDL_Event const& event)
         m_original ^= down;
       } else if (key == SDLK_F9) {
         m_port2 ^= down;
+      } else if (key == SDLK_F10) {
+        if (down) {
+          open_menu();
+        }
       } else if (key == SDLK_F11) {
         if (down) {
           bool const full = SDL_GetWindowFlags(m_window.get()) & SDL_WINDOW_FULLSCREEN;
@@ -314,7 +466,9 @@ void App::handle_event(SDL_Event const& event)
           m_machine.release_pad();
         }
       } else if (int const c64_key = translate_key(key)) {
+        std::erase(m_c64_keys, c64_key);
         if (down) {
+          m_c64_keys.push_back(c64_key);
           m_machine.key_down(c64_key);
         } else {
           m_machine.key_up(c64_key);
@@ -329,9 +483,7 @@ void App::handle_event(SDL_Event const& event)
         m_original ^= event.gbutton.down;
       } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START) {
         if (event.gbutton.down) {
-          m_machine.key_down(C64_KEY_SPACE);
-        } else {
-          m_machine.key_up(C64_KEY_SPACE);
+          open_menu();
         }
       }
       break;
@@ -355,6 +507,11 @@ void App::handle_event(SDL_Event const& event)
 
 void App::update(double elapsed)
 {
+  if (m_menu.is_open()) {
+    m_pending = 0;
+    return;
+  }
+
   // Any gamepad can be used, but not two at once
   PadState pad;
   for (auto const& gamepad : m_gamepads) {
@@ -362,6 +519,10 @@ void App::update(double elapsed)
     if (!pad.idle()) {
       break;
     }
+  }
+  if (m_pad_blocked) {
+    m_pad_blocked = !pad.idle();
+    pad = PadState{};
   }
   uint8_t const joy = m_keys | m_machine.set_pad(pad);
   m_machine.joystick(m_port2 ? 0 : joy, m_port2 ? joy : 0);
@@ -387,7 +548,7 @@ void App::update(double elapsed)
 void App::draw(double elapsed)
 {
   // The machine advances in steps of a frame, follow it smoothly
-  m_clock += elapsed;
+  m_clock += m_menu.is_open() ? 0 : elapsed;
   double const error = m_machine.time() - m_clock;
   m_clock += std::abs(error) > 0.1 ? error : error * 0.1;
 
@@ -404,7 +565,11 @@ void App::draw(double elapsed)
   int width = 0;
   int height = 0;
   SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
+  m_renderer.set_original_distance(m_settings.original_distance);
   m_renderer.draw(m_machine, view, width, height);
+  if (m_menu.is_open()) {
+    m_overlay.draw(m_menu, m_machine, width, height);
+  }
   SDL_GL_SwapWindow(m_window.get());
 }
 

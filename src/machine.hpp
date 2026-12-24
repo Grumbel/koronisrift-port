@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "chips.h"
@@ -68,6 +69,17 @@ public:
   /** Answer the crack intro, documentation and trainer pages */
   void skip_intro();
 
+  /** Everything needed to continue later from here, without the ROMs. It is
+      only valid for the same version of the emulator. */
+  Bytes save_state() const;
+
+  /** Throws std::runtime_error and changes nothing if the data is not usable */
+  void load_state(Bytes const& data);
+
+  /** Rift of a state from its first bytes, 0 before the first one */
+  static constexpr size_t STATE_HEADER_SIZE = 32;
+  static std::optional<int> state_rift(Bytes const& header);
+
   int width() const;
   int height() const;
   /** Current picture as width * height palette indices, with the number of the
@@ -101,6 +113,7 @@ private:
   RiftControls m_controls;
   RiftFrame m_rift;
   RiftFrame m_rift_pending;
+  int m_rift_number = 0; // last one loaded, 1 to 20
   uint64_t m_ticks = 0;
   uint16_t m_raster = 0;
   bool m_stop_at_frame = false;

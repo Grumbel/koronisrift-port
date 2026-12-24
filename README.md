@@ -18,7 +18,21 @@ original picture. F2 switches to the original graphics and back at any time,
 `--original` starts with them. The game itself is the same either way.
 
 As the view is longer than in the original, mountains and hulks can be seen that
-the original does not show yet.
+the original does not show yet. "View distance" in the menu changes that: with
+"Original" the landscape ends where it does in the game, has its two shades
+instead of fog, and only the hulk next to the rover is visible.
+
+## Menu
+
+Start on the gamepad or F10 stops the game and opens a menu:
+
+- Save... makes a new savegame or overwrites one, Load... continues from there.
+  These are states of the whole machine, they work at any time, also in the
+  middle of a fight. They can become unusable with a new version of this
+  program, the game's own saves in the Scoutcraft do not.
+- View distance, see above. It is remembered.
+- Symbols... explains the symbols on the modules and the displays of the rover.
+  In a wide window that is also left and right of the menu.
 
 ## Running
 
@@ -40,6 +54,7 @@ all options.
 | F2               | New or original graphics             |
 | Tab              | Fast forward while held              |
 | F9               | Swap joystick port                   |
+| F10              | Menu                                 |
 | F11              | Fullscreen                           |
 
 With a gamepad the rover does not follow the crosshair, both can be used at the
@@ -52,7 +67,7 @@ same time:
 | A, right shoulder or trigger | Shoot                                       |
 | D-pad                    | Select a button, up and down change the row     |
 | X                        | Press the selected button                       |
-| Start                    | Pause                                           |
+| Start                    | Menu, A selects and B goes back                 |
 | Back                     | New or original graphics                        |
 
 A and X are the lower and left one of the four buttons, whatever is printed on
@@ -64,8 +79,8 @@ border, starts to drive if it is at the top and stops if it is at the bottom. To
 use the buttons below the view while driving, move the crosshair to the
 bottom and press fire while still holding down.
 
-Saved games are stored in `~/.local/share/koronisrift/`, the disk image is
-never written to.
+Saved games are stored in `~/.local/share/koronisrift/`, those of the menu in
+`states/` there. The disk image is never written to.
 
 ## Building
 
@@ -95,6 +110,8 @@ repository:
     tools/terrain.py --map rift.bin
 
 `gl:FILE.ppm` instead of `shot:` gives a screenshot of the new graphics.
+`menu:KEYS` uses the menu: `menu:daa` makes a new savegame in `SAVE_DIR`, and
+`menu:ddaa` loads the newest one, which is faster than playing to that point.
 
 The files on the disk:
 

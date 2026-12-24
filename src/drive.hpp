@@ -29,6 +29,15 @@ public:
 
   std::optional<Bytes> load(std::string_view pattern) const;
 
+  // The open file, for the state of the machine
+  Bytes const& open_file() const { return m_file; }
+  size_t open_pos() const { return m_pos; }
+  void restore(Bytes file, size_t pos)
+  {
+    m_file = std::move(file);
+    m_pos = pos;
+  }
+
 private:
   std::filesystem::path save_path(std::string_view name) const;
 

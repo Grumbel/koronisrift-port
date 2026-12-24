@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 
@@ -64,6 +66,43 @@ Bytes load_rom(std::filesystem::path const& path, size_t size)
     throw std::runtime_error("unexpected ROM size: " + path.string());
   }
   return data;
+}
+
+/** At the begin of a saved state, followed by StateData, c64_t and the open file */
+struct StateHeader
+{
+  char magic[8];
+  uint32_t version; // of the emulator's memory layout
+  uint32_t data_size;
+  uint32_t file_size;
+  uint32_t checksum; // of all that follows
+  uint32_t rift;
+  uint32_t reserved;
+};
+static_assert(sizeof(StateHeader) == Machine::STATE_HEADER_SIZE);
+
+struct StateData
+{
+  RiftControls controls;
+  RiftFrame rift;
+  RiftFrame rift_pending;
+  uint64_t ticks;
+  uint64_t file_pos;
+  uint16_t raster;
+};
+static_assert(std::is_trivially_copyable_v<StateData>);
+static_assert(std::is_trivially_copyable_v<c64_t>);
+
+constexpr char STATE_MAGIC[8] = {'K', 'R', 'S', 'T', 'A', 'T', 'E', '1'};
+constexpr size_t STATE_DATA_SIZE = sizeof(StateData) + sizeof(c64_t);
+
+uint32_t checksum(uint8_t const* data, size_t size)
+{
+  uint32_t hash = 0x811c9dc5; // FNV-1a
+  for (size_t i = 0; i < size; ++i) {
+    hash = (hash ^ data[i]) * 0x01000193;
+  }
+  return hash;
 }
 
 /** Write like the CPU does, but leave out the I/O chips */
@@ -186,6 +225,11 @@ void Machine::handle_trap()
         m_drive.command(name);
       } else {
         ok = m_drive.open(name);
+        // The rifts are RA. to RT.
+        if (ok && name.size() >= 3 && name[0] == 'R' && name[1] >= 'A' && name[1] <= 'T' &&
+            name[2] == '.') {
+          m_rift_number = name[1] - 'A' + 1;
+        }
       }
       if (m_verbose) {
         fprintf(stderr, "disk: open \"%s\",%d,%d: %s\n", name.c_str(), ram[ZP_DEVICE],
@@ -342,6 +386,87 @@ void Machine::skip_intro()
     tap_key('N');
     run(1);
   }
+}
+
+Bytes Machine::save_state() const
+{
+  auto sys = std::make_unique<c64_t>();
+  uint32_t const version = c64_save_snapshot(m_sys.get(), sys.get());
+  std::ranges::fill(sys->rom_char, uint8_t{0});
+  std::ranges::fill(sys->rom_basic, uint8_t{0});
+  std::ranges::fill(sys->rom_kernal, uint8_t{0});
+
+  StateData const state{m_controls, m_rift,           m_rift_pending, m_ticks,
+                        m_drive.open_pos(), m_raster};
+  Bytes const& file = m_drive.open_file();
+
+  Bytes data(sizeof(StateHeader) + STATE_DATA_SIZE + file.size());
+  uint8_t* const body = data.data() + sizeof(StateHeader);
+  std::memcpy(body, &state, sizeof(state));
+  std::memcpy(body + sizeof(state), sys.get(), sizeof(c64_t));
+  std::ranges::copy(file, body + STATE_DATA_SIZE);
+
+  StateHeader header{};
+  std::ranges::copy(STATE_MAGIC, header.magic);
+  header.version = version;
+  header.data_size = STATE_DATA_SIZE;
+  header.file_size = static_cast<uint32_t>(file.size());
+  header.checksum = checksum(body, data.size() - sizeof(StateHeader));
+  header.rift = static_cast<uint32_t>(m_rift_number);
+  std::memcpy(data.data(), &header, sizeof(header));
+  return data;
+}
+
+std::optional<int> Machine::state_rift(Bytes const& data)
+{
+  StateHeader header;
+  if (data.size() < sizeof(header)) {
+    return std::nullopt;
+  }
+  std::memcpy(&header, data.data(), sizeof(header));
+  if (!std::ranges::equal(header.magic, STATE_MAGIC) || header.version != C64_SNAPSHOT_VERSION ||
+      header.data_size != STATE_DATA_SIZE || header.rift > 20) {
+    return std::nullopt;
+  }
+  return static_cast<int>(header.rift);
+}
+
+void Machine::load_state(Bytes const& data)
+{
+  auto const rift = state_rift(data);
+  if (!rift) {
+    throw std::runtime_error("This savegame is from another version");
+  }
+  StateHeader header;
+  std::memcpy(&header, data.data(), sizeof(header));
+  uint8_t const* const body = data.data() + sizeof(header);
+  size_t const size = data.size() - sizeof(header);
+  if (size != STATE_DATA_SIZE + header.file_size || checksum(body, size) != header.checksum) {
+    throw std::runtime_error("This savegame is damaged");
+  }
+
+  StateData state;
+  std::memcpy(static_cast<void*>(&state), body, sizeof(state));
+  auto sys = std::make_unique<c64_t>();
+  std::memcpy(sys.get(), body + sizeof(state), sizeof(c64_t));
+  std::ranges::copy(m_sys->rom_char, sys->rom_char);
+  std::ranges::copy(m_sys->rom_basic, sys->rom_basic);
+  std::ranges::copy(m_sys->rom_kernal, sys->rom_kernal);
+  // What was pressed back then is not now
+  sys->kbd = m_sys->kbd;
+  sys->joy_joy1_mask = sys->joy_joy2_mask = 0;
+  if (!c64_load_snapshot(m_sys.get(), header.version, sys.get())) {
+    throw std::runtime_error("This savegame is from another version");
+  }
+
+  m_controls = state.controls;
+  m_rift = state.rift;
+  m_rift_pending = state.rift_pending;
+  m_rift_number = *rift;
+  m_ticks = state.ticks;
+  m_raster = state.raster;
+  m_debt_us = 0;
+  m_drive.restore(Bytes(body + STATE_DATA_SIZE, body + size), state.file_pos);
 }
 
 int Machine::width() const

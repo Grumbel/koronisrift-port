@@ -101,13 +101,22 @@ uniform vec3 sky;
 uniform float view_distance;
 uniform float fog_start;
 uniform vec2 origin;
+uniform bool original_distance;
 in vec3 position;
 in float depth;
 out vec4 color;
 void main()
 {
-  // Three shades by distance like in the game, with soft transitions
+  // Two shades by distance like in the game, with a soft transition
   vec3 shade = mix(ground, ridge, smoothstep(2.5, 6.5, depth));
+
+  // The game draws squares of cells around the one of the camera, 3 and 4 cells
+  // wide to each side, see docs/engine.md
+  vec2 cells = abs(position.xy + fract(origin) - 0.5) - 0.5;
+  float ring = max(cells.x, cells.y);
+  if (original_distance) {
+    shade = ring > 2.0 ? ridge : ground;
+  }
 
   // Some light from the side to give the mountains a shape
   vec3 normal = normalize(cross(dFdx(position), dFdy(position)));
@@ -121,6 +130,13 @@ void main()
   outline *= 1.0 - smoothstep(0.1, 0.4, max(width.x, width.y));
   shade = mix(shade, ridge, outline);
 
+  if (original_distance) {
+    if (ring > 3.0) {
+      discard;
+    }
+    color = vec4(shade, 1.0);
+    return;
+  }
   color = vec4(mix(shade, sky, smoothstep(fog_start, view_distance, depth)), 1.0);
 }
 )";
@@ -175,7 +191,15 @@ unsigned compile(GLenum type, char const* source)
   return shader;
 }
 
-unsigned link(char const* vertex_source, char const* fragment_source)
+std::array<float, 3> to_rgb(uint32_t rgba)
+{
+  return {static_cast<float>(rgba & 0xff) / 255.0f, static_cast<float>(rgba >> 8 & 0xff) / 255.0f,
+          static_cast<float>(rgba >> 16 & 0xff) / 255.0f};
+}
+
+} // namespace
+
+unsigned link_program(char const* vertex_source, char const* fragment_source)
 {
   unsigned const vertex = compile(GL_VERTEX_SHADER, vertex_source);
   unsigned const fragment = compile(GL_FRAGMENT_SHADER, fragment_source);
@@ -196,23 +220,15 @@ unsigned link(char const* vertex_source, char const* fragment_source)
   return program;
 }
 
-std::array<float, 3> to_rgb(uint32_t rgba)
-{
-  return {static_cast<float>(rgba & 0xff) / 255.0f, static_cast<float>(rgba >> 8 & 0xff) / 255.0f,
-          static_cast<float>(rgba >> 16 & 0xff) / 255.0f};
-}
-
-} // namespace
-
 Renderer::Renderer()
 {
   if (epoxy_gl_version() < 33) {
     throw std::runtime_error("OpenGL 3.3 is needed");
   }
-  m_picture_program = link(PICTURE_VERTEX, PICTURE_FRAGMENT);
-  m_landscape_program = link(LANDSCAPE_VERTEX, LANDSCAPE_FRAGMENT);
+  m_picture_program = link_program(PICTURE_VERTEX, PICTURE_FRAGMENT);
+  m_landscape_program = link_program(LANDSCAPE_VERTEX, LANDSCAPE_FRAGMENT);
 
-  m_object_program = link(OBJECT_VERTEX, OBJECT_FRAGMENT);
+  m_object_program = link_program(OBJECT_VERTEX, OBJECT_FRAGMENT);
 
   glGenTextures(1, &m_shape_texture);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
@@ -302,7 +318,10 @@ void Renderer::update_shapes(uint8_t const* ram)
 void Renderer::draw_objects(Machine const& machine, RiftView const& view)
 {
   std::vector<std::pair<RiftSprite, RiftObject const*>> sprites;
-  for (RiftObject const& object : view.objects) {
+  // The original does not show the hulks further away
+  size_t const count = m_original_distance ? RiftView::GAME_OBJECTS : view.objects.size();
+  for (size_t i = 0; i < count; ++i) {
+    RiftObject const& object = view.objects[i];
     RiftSprite sprite;
     if (object.visible && rift_sprite(view.camera, object, sprite) &&
         sprite.depth < VIEW_DISTANCE) {
@@ -330,8 +349,8 @@ void Renderer::draw_objects(Machine const& machine, RiftView const& view)
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glBindVertexArray(m_empty_vao);
   for (auto const& [sprite, object] : sprites) {
-    float const t = std::clamp((sprite.depth - FOG_START) / (VIEW_DISTANCE - FOG_START), 0.0f,
-                               1.0f);
+    float const fog = (sprite.depth - FOG_START) / (VIEW_DISTANCE - FOG_START);
+    float const t = m_original_distance ? 0.0f : std::clamp(fog, 0.0f, 1.0f);
     glUniform4f(glGetUniformLocation(program, "area"), sprite.left, sprite.bottom, sprite.right,
                 sprite.top);
     glUniform1f(glGetUniformLocation(program, "z"), sprite.z);
@@ -374,6 +393,7 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
   glUniform3fv(glGetUniformLocation(program, "ridge"), 1, ridge.data());
   glUniform1f(glGetUniformLocation(program, "view_distance"), VIEW_DISTANCE);
   glUniform1f(glGetUniformLocation(program, "fog_start"), FOG_START);
+  glUniform1i(glGetUniformLocation(program, "original_distance"), m_original_distance);
 
   glBindVertexArray(m_vao);
   for (int y = 0; y < Landscape::CHUNKS_Y; ++y) {

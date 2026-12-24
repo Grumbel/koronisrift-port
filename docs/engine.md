@@ -119,6 +119,22 @@ of a ridge line, and raises it. Copies after 8, 20 and 42 edges at `$CF00`,
 `$CF50` and `$CFA0` are the skylines of three distances. The filler uses only the
 last copy and the final line: ground, distant mountains and sky.
 
+So the landscape is a square around the cell of the camera: the first 42 edges
+reach 2 cells beyond that cell on each side, all 72 reach 3. What is only in the
+larger one has the color of the ridges, and there is nothing behind it. The view
+distance "Original" does the same.
+
+## Symbols
+
+8x8 pixels, 8 bytes each from top to bottom, 0 is a set pixel:
+
+- `$95FF`: 13 systems. Laser, shield, generator, drive, ECM, radar, power
+  reserve, and six that the manual does not name
+- `$C740`: 32 makers of the modules. 0 is the equipment the rover starts with, 31
+  is a question mark
+
+They are in memory once the title pictures are over.
+
 ## Objects
 
 Four objects have one byte each in these tables: 0 and 1 are saucers, 2 is the

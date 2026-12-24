@@ -10,6 +10,9 @@
 #include "rift.hpp"
 #include "shapes.hpp"
 
+/** Compile and link shaders, throws std::runtime_error */
+unsigned link_program(char const* vertex_source, char const* fragment_source);
+
 /** Draws the picture of the C64 with OpenGL 3.3, optionally with a new
     landscape. Needs a current context for its whole life. */
 class Renderer
@@ -27,6 +30,9 @@ public:
   void draw(Machine const& machine, std::optional<RiftView> const& view, int width,
             int height);
 
+  /** Show the landscape only as far as the original does, in its two shades */
+  void set_original_distance(bool original) { m_original_distance = original; }
+
 private:
   void draw_landscape(Machine const& machine, RiftCamera const& camera);
   void draw_objects(Machine const& machine, RiftView const& view);
@@ -42,6 +48,7 @@ private:
   unsigned m_vao = 0;
   unsigned m_heights = 0;
   unsigned m_indices = 0;
+  bool m_original_distance = false;
   Landscape m_landscape;
   std::array<Shape, SHAPE_COUNT> m_shapes{};
   std::vector<uint8_t> m_pixels;
