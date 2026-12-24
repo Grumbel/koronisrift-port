@@ -8,6 +8,43 @@ The original program runs on an emulated 6510, VIC-II, SID and CIA from
 KERNAL calls the game loads and saves with are intercepted and served straight
 from the `.d64` image, so there is no 1541 emulation and no loading time.
 
+## The game
+
+The goal is to destroy the saucer base of the Guardians in rift 20, the last
+one. On the way there the rover needs better equipment, which is found in the
+hulks, the abandoned war machines of the Ancients:
+
+1. Land in a rift. The direction display points to the nearest hulk.
+2. Drive there and fight off the saucers. While they attack, the robot can not be
+   sent out and the ship can not be called.
+3. Loot the hulk: the robot brings back a module, if there is one.
+4. Put the module in one of the six slots of the rover, or call the Scoutcraft.
+   There it can be analyzed, stored, or dismantled for a better score.
+5. Leave the ship to the same rift, the next one or the one after that. The
+   manual mentions no way back to earlier rifts.
+
+Things to know:
+
+- The rover drives forward, turns and stops, it has no reverse.
+- Hulks have fixed places, up to 8 in a rift. Saucers come in waves, at most two
+  at once, until their base is destroyed.
+- Lasers and shields have one of six colors. A shield is best against its own
+  color, a laser against a very different one.
+- Strong modules need a better generator and power reserve.
+- Most radars only find hulks of the race that made them.
+- The shield has a separate strength for each color. If one is used up, the next
+  hit of that color destroys the rover.
+- "End Trip" ends the game at any time and counts the score, but only destroying
+  the base wins the whole planet.
+
+Not every rift has to be looted, so it is a choice between more equipment and an
+earlier attack on the base. **Spoiler:** the base is a hulk too. According to
+[Wikipedia](https://en.wikipedia.org/wiki/Koronis_Rift) it is destroyed by
+sending the robot into it with a bomb module switched on.
+
+This is from the manual, except where noted. It is not checked against the code
+of the game.
+
 ## Graphics
 
 The rifts are drawn with OpenGL: the game's map, camera and colors, but in the
