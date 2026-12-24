@@ -129,14 +129,29 @@ RiftObject read_object(uint8_t const* ram, int i)
   return object;
 }
 
-/** Random but fixed number from -1 to 1 for a vertex */
-float noise(int x, int y)
+using EdgeOffsets = std::array<float, Landscape::DETAIL + 1>;
+
+/** Split an edge between two cells like the game does, $10C5. The sum of the
+    height bytes decides if the middle moves, and is the height byte for the next
+    split. That makes it look random, but it only depends on both ends. */
+void split_edge(EdgeOffsets& offsets, int from, int to, uint8_t from_height, uint8_t to_height)
 {
-  auto h = static_cast<uint32_t>(x) * 0x9e3779b1u ^ static_cast<uint32_t>(y) * 0x85ebca77u;
-  h = (h ^ h >> 15) * 0x2c1b3c6du;
-  h = (h ^ h >> 12) * 0x297a2d39u;
-  h ^= h >> 15;
-  return static_cast<float>(h & 0xffff) / 32767.5f - 1.0f;
+  // A quarter of the columns as lines, that is 1/8 of the length
+  constexpr float AMOUNT = static_cast<float>(CELL_HEIGHT) / 8 / Landscape::DETAIL;
+
+  if (to - from < 2) {
+    return;
+  }
+  int const middle = (from + to) / 2;
+  int const sum = from_height + to_height + 1;
+  float offset = (offsets[static_cast<size_t>(from)] + offsets[static_cast<size_t>(to)]) / 2;
+  if (sum & 0x80) {
+    offset += static_cast<float>(sum & 0x100 ? to - from : from - to) * AMOUNT;
+  }
+  offsets[static_cast<size_t>(middle)] = offset;
+  auto const height = static_cast<uint8_t>(sum);
+  split_edge(offsets, from, middle, from_height, height);
+  split_edge(offsets, middle, to, height, to_height);
 }
 
 } // namespace
@@ -323,50 +338,61 @@ bool Landscape::update(uint8_t const* ram)
 
 void Landscape::build(uint8_t const* ram)
 {
-  // How much the middle between two mountain vertices moves, in height units
-  // for a distance of one cell. The game uses 16.
-  constexpr float ROUGHNESS = 50;
+  constexpr int CELLS_X = CHUNKS_X * CHUNK;
+  constexpr int CELLS_Y = CHUNKS_Y * CHUNK;
+  constexpr int CORNERS_X = CELLS_X + 1;
+  constexpr int CORNERS_Y = CELLS_Y + 1;
 
-  size_t const size = static_cast<size_t>(WIDTH) * HEIGHT;
-  m_heights.assign(size, 0);
-  std::vector<float> mountain(size, 0);
-  auto const index = [](int x, int y) { return static_cast<size_t>(y) * WIDTH + x; };
-
-  for (int y = 0; y < HEIGHT; y += DETAIL) {
-    for (int x = 0; x < WIDTH; x += DETAIL) {
-      int const cell_x = MIN_X + x / DETAIL;
-      int const cell_y = MIN_Y + y / DETAIL;
-      int height = rift_cell_height(ram, cell_x, cell_y);
-      for (int i = 0; i <= std::min<int>(ram[HULK_LAST], 7); ++i) {
-        if (ram[HULK_EXISTS + i] && ram[HULK_X + i] == cell_x && ram[HULK_Y + i] == cell_y) {
-          height = HULK_HEIGHT;
-        }
-      }
-      m_heights[index(x, y)] = static_cast<float>(height);
-      mountain[index(x, y)] = height & 0x80 ? 1 : 0;
+  std::vector<uint8_t> corners(static_cast<size_t>(CORNERS_X) * CORNERS_Y);
+  auto const corner = [&](int x, int y) -> uint8_t& {
+    return corners[static_cast<size_t>(y) * CORNERS_X + static_cast<size_t>(x)];
+  };
+  for (int y = 0; y < CORNERS_Y; ++y) {
+    for (int x = 0; x < CORNERS_X; ++x) {
+      corner(x, y) = static_cast<uint8_t>(rift_cell_height(ram, MIN_X + x, MIN_Y + y));
+    }
+  }
+  for (int i = 0; i <= std::min<int>(ram[HULK_LAST], 7); ++i) {
+    int const x = ram[HULK_X + i] - MIN_X;
+    int const y = ram[HULK_Y + i] - MIN_Y;
+    if (ram[HULK_EXISTS + i] && x >= 0 && x < CORNERS_X && y >= 0 && y < CORNERS_Y) {
+      corner(x, y) = HULK_HEIGHT;
     }
   }
 
-  // Midpoint displacement like in the game, but in the world and not on the screen
-  for (int step = DETAIL; step > 1; step /= 2) {
-    int const half = step / 2;
-    float const amount = ROUGHNESS * static_cast<float>(step) / DETAIL;
-    auto const split = [&](int x, int y, int dx, int dy) {
-      size_t const a = index(x - dx, y - dy);
-      size_t const b = index(x + dx, y + dy);
-      size_t const i = index(x, y);
-      float const m = std::min(mountain[a], mountain[b]);
-      mountain[i] = (mountain[a] + mountain[b]) / 2;
-      m_heights[i] = (m_heights[a] + m_heights[b]) / 2 + m * amount * noise(x, y);
-    };
-    for (int y = 0; y < HEIGHT; y += step) {
-      for (int x = half; x < WIDTH; x += step) {
-        split(x, y, half, 0);
-      }
-    }
-    for (int y = half; y < HEIGHT; y += step) {
-      for (int x = 0; x < WIDTH; x += half) {
-        split(x, y, 0, half);
+  auto const edge = [&](int x0, int y0, int x1, int y1) {
+    EdgeOffsets offsets{};
+    split_edge(offsets, 0, DETAIL, corner(x0, y0), corner(x1, y1));
+    return offsets;
+  };
+
+  m_heights.assign(static_cast<size_t>(WIDTH) * HEIGHT, 0);
+  for (int y = 0; y < CELLS_Y; ++y) {
+    for (int x = 0; x < CELLS_X; ++x) {
+      EdgeOffsets const south = edge(x, y, x + 1, y);
+      EdgeOffsets const north = edge(x, y + 1, x + 1, y + 1);
+      EdgeOffsets const west = edge(x, y, x, y + 1);
+      EdgeOffsets const east = edge(x + 1, y, x + 1, y + 1);
+      // Neighbors calculate the same values for the edge they share
+      for (int j = 0; j <= DETAIL; ++j) {
+        for (int i = 0; i <= DETAIL; ++i) {
+          float const u = static_cast<float>(i) / DETAIL;
+          float const v = static_cast<float>(j) / DETAIL;
+          float const flat = std::lerp(std::lerp(float(corner(x, y)), float(corner(x + 1, y)), u),
+                                       std::lerp(float(corner(x, y + 1)),
+                                                 float(corner(x + 1, y + 1)), u),
+                                       v);
+          // The game has nothing between the edges, blend to the nearest ones
+          auto const si = static_cast<size_t>(i);
+          auto const sj = static_cast<size_t>(j);
+          float const along_x = std::lerp(south[si], north[si], v);
+          float const along_y = std::lerp(west[sj], east[sj], u);
+          float const du = std::min(u, 1 - u);
+          float const dv = std::min(v, 1 - v);
+          float const offset = du + dv > 0 ? (along_x * du + along_y * dv) / (du + dv) : 0;
+          m_heights[static_cast<size_t>(y * DETAIL + j) * WIDTH +
+                    static_cast<size_t>(x * DETAIL + i)] = flat + offset;
+        }
       }
     }
   }

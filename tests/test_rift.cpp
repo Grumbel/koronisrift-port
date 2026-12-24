@@ -160,6 +160,23 @@ int main()
   CHECK(near(height(70, 10), rift_cell_height(ram.data(), 70, 10)));
   CHECK(near(height(71, 10), rift_cell_height(ram.data(), 71, 10)));
   CHECK(near(height(80, 20), 32));
+
+  // Edges are split like in the game: between mountains of 224 the sums are
+  // 0x1c1, up by 16, then 0x1a2, up by 8. Ground of 63 stays, then goes down.
+  std::fill(ram.begin() + 0x0400, ram.begin() + 0x0500, 0);
+  ram[0x0400 + ((90 + 4 + 16 * (30 + 4)) & 0xff)] = 0x7f;
+  ram[0x0400 + ((91 + 4 + 16 * (30 + 4)) & 0xff)] = 0x7f;
+  CHECK(landscape.update(ram.data()));
+  auto const along = [&](int x, int y, int step) {
+    return landscape.heights()[static_cast<size_t>((y - Landscape::MIN_Y) * Landscape::DETAIL *
+                                                     Landscape::WIDTH +
+                                                   (x - Landscape::MIN_X) * Landscape::DETAIL +
+                                                   step * Landscape::DETAIL / 4)];
+  };
+  CHECK(near(along(58, 20, 2), 224 + 16));
+  CHECK(near(along(58, 20, 1), 224 + 8 + 8));
+  CHECK(near(along(90, 30, 2), 63));
+  CHECK(near(along(90, 30, 1), 63 - 8));
   ram[0x35fc] = 0;
   CHECK(landscape.update(ram.data()));
   CHECK(near(height(80, 20), rift_cell_height(ram.data(), 80, 20)));

@@ -107,7 +107,7 @@ private:
 class Landscape
 {
 public:
-  static constexpr int DETAIL = 8;      // vertices per cell
+  static constexpr int DETAIL = 16;     // vertices per cell, a power of two
   static constexpr int CHUNK = 8;       // cells per chunk
   static constexpr int MIN_X = 56;      // the map is 64 to 127
   static constexpr int MIN_Y = -9;      // the map is -1 to 46

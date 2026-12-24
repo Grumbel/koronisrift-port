@@ -101,9 +101,17 @@ is halved. This rolls the horizon in turns.
 ## Drawing
 
 There are no polygons. `$5341` goes through 72 edges between vertices, `$2108`
-and `$2150`, from near to far. `$0F6B` halves each edge until it is short. If
-the heights at both ends add up to a mountain, the middle is moved up or down by
-half of the length, which makes the jagged slopes.
+and `$2150`, from near to far. `$0F6B` halves each edge until it is short, which
+makes the jagged lines. `$10C5` takes the sum of the height bytes at both ends
+plus 1, the lower 8 bits are the height byte of the middle for the next split:
+
+- Bit 7 clear: the middle stays where it is
+- Bit 7 set, no carry: down by a quarter of the edge's columns, in lines
+- Bit 7 set and carry: up by the same amount
+
+An edge across the view and one cell long moves by 16 height units. The result
+only depends on the heights of both ends. Mountains bulge up, slopes sag, ground
+is straight at first and gets smaller dents.
 
 `$5AE3` has the highest line so far for each of the 80 columns, starting at X =
 0 (`$5B3B` for the first visible one). Only what is above gets drawn, as a dot
@@ -175,6 +183,11 @@ bit later, so it is not enough to not disturb the menu.
 (`$08CE`) and uses it from when the interrupt shows it (`$2267`). Between two
 pictures the camera is interpolated, so the new view is up to one picture of
 the game behind.
+
+The mesh splits the edges between cells with the same rule, so ridge lines have
+the shape of the original. The game moves the middle on the screen, the mesh in
+the world, as if each edge was seen from the side. Otherwise mountains would
+change when the rover turns. Between the edges the mesh blends their offsets.
 
 The view is 320x96 pixels at 32, 84 of the 392x272 picture. The emulated
 VIC-II marks which sprite a pixel is from. Landscape and objects are drawn new,

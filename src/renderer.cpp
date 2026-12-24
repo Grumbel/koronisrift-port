@@ -232,20 +232,15 @@ Renderer::Renderer()
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glGenVertexArrays(1, &m_empty_vao);
 
-  // Chunks are consecutive so each can be drawn on its own
+  // The same for each chunk, only the first vertex is different
   constexpr int QUADS = Landscape::CHUNK * Landscape::DETAIL;
   std::vector<uint32_t> indices;
-  indices.reserve(static_cast<size_t>(INDICES_PER_CHUNK) * Landscape::CHUNKS_X *
-                  Landscape::CHUNKS_Y);
-  for (int chunk = 0; chunk < Landscape::CHUNKS_X * Landscape::CHUNKS_Y; ++chunk) {
-    int const x0 = chunk % Landscape::CHUNKS_X * QUADS;
-    int const y0 = chunk / Landscape::CHUNKS_X * QUADS;
-    for (int y = y0; y < y0 + QUADS; ++y) {
-      for (int x = x0; x < x0 + QUADS; ++x) {
-        auto const i = static_cast<uint32_t>(y * Landscape::WIDTH + x);
-        constexpr auto ROW = static_cast<uint32_t>(Landscape::WIDTH);
-        indices.insert(indices.end(), {i, i + 1, i + ROW, i + 1, i + ROW + 1, i + ROW});
-      }
+  indices.reserve(INDICES_PER_CHUNK);
+  for (int y = 0; y < QUADS; ++y) {
+    for (int x = 0; x < QUADS; ++x) {
+      auto const i = static_cast<uint32_t>(y * Landscape::WIDTH + x);
+      constexpr auto ROW = static_cast<uint32_t>(Landscape::WIDTH);
+      indices.insert(indices.end(), {i, i + 1, i + ROW, i + 1, i + ROW + 1, i + ROW});
     }
   }
   glGenVertexArrays(1, &m_vao);
@@ -390,9 +385,9 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
       if (std::hypot(dx, dy) > VIEW_DISTANCE * 1.4) { // the corners are further away
         continue;
       }
-      size_t const first = static_cast<size_t>(y * Landscape::CHUNKS_X + x) * INDICES_PER_CHUNK;
-      glDrawElements(GL_TRIANGLES, INDICES_PER_CHUNK, GL_UNSIGNED_INT,
-                     reinterpret_cast<void const*>(first * sizeof(uint32_t)));
+      constexpr int QUADS = Landscape::CHUNK * Landscape::DETAIL;
+      glDrawElementsBaseVertex(GL_TRIANGLES, INDICES_PER_CHUNK, GL_UNSIGNED_INT, nullptr,
+                               (y * Landscape::WIDTH + x) * QUADS);
     }
   }
   glDisable(GL_DEPTH_TEST);
