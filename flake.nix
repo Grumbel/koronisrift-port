@@ -8,6 +8,12 @@
   outputs = { self, nixpkgs }:
     let
       forLinux = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ];
+
+      # SteamVR's OpenXR runtime loads these by name and does not know the Nix
+      # store, see preload_libraries() in src/vr.cpp
+      openxrLibraryPath = pkgs: pkgs.lib.makeLibraryPath [
+        pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader
+      ];
     in {
       packages = forLinux (system:
         let
@@ -24,8 +30,11 @@
               fileset = pkgs.lib.fileset.unions [ ./CMakeLists.txt ./src ./tests ./third_party ];
             };
             nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 pkgs.libepoxy ];
+            buildInputs = [ pkgs.sdl3 pkgs.libepoxy pkgs.openxr-loader pkgs.libx11 pkgs.libglvnd ];
             doCheck = true;
+            postFixup = ''
+              patchelf --add-rpath ${openxrLibraryPath pkgs} $out/bin/koronisrift
+            '';
             meta.mainProgram = "koronisrift";
           };
 
@@ -35,6 +44,19 @@
             text = ''
               export KORONISRIFT_ROM_DIR="''${KORONISRIFT_ROM_DIR:-${pkgs.vice}/share/vice/C64}"
               exec ${pkgs.lib.getExe self.packages.${system}.koronisrift} "$@"
+            '';
+          };
+        });
+
+      devShells = forLinux (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in {
+          default = pkgs.mkShell {
+            inputsFrom = [ self.packages.${system}.koronisrift ];
+            # For --vr with a program from build/
+            shellHook = ''
+              export LD_LIBRARY_PATH=${openxrLibraryPath pkgs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             '';
           };
         });

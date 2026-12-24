@@ -24,11 +24,23 @@ constexpr int INDICES_PER_CHUNK = (Landscape::CHUNK * Landscape::DETAIL) *
 // The C64 picture. In the overlay pass only what is not drawn new: crosshair and
 // shots, and anything that does not have one of the three colors of the landscape.
 constexpr char PICTURE_VERTEX[] = R"(#version 330 core
-out vec2 uv;
+uniform mat4 matrix;
+uniform vec4 corners;       // left, bottom, right, top
+out vec2 uv;                // from the top left
 void main()
 {
   uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-  gl_Position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  gl_Position = matrix * vec4(mix(corners.xw, corners.zy, uv), 0.0, 1.0);
+}
+)";
+
+constexpr char PANEL_FRAGMENT[] = R"(#version 330 core
+uniform sampler2D panel;
+in vec2 uv;
+out vec4 color;             // premultiplied
+void main()
+{
+  color = texture(panel, vec2(uv.x, 1.0 - uv.y));
 }
 )";
 
@@ -37,6 +49,7 @@ uniform usampler2D picture;
 uniform vec3 palette[16];
 uniform vec4 area;          // x, y, width, height in the picture
 uniform bool overlay;
+uniform bool smooth_edges;
 uniform uvec3 landscape;    // colors
 uniform bool robot;          // sprites 1 and 2 are the robot
 uniform float yaw;          // how far the camera has turned past the picture
@@ -72,7 +85,19 @@ float crosshair_distance(vec2 pos)
 
 void main()
 {
-  vec2 pos = uv * area.zw;
+  vec2 pos = clamp(uv * area.zw, vec2(0.0), area.zw - 0.01); // borders can be a bit outside
+  if (!overlay && smooth_edges) {
+    // Mix neighbors only where a pixel of the screen covers both
+    vec2 part = clamp((fract(pos - 0.5) - 0.5) / max(fwidth(pos), 1e-5) + 0.5, 0.0, 1.0);
+    vec2 first = clamp(floor(pos - 0.5) + 0.5, vec2(0.5), area.zw - 0.5);
+    vec2 second = clamp(floor(pos - 0.5) + 1.5, vec2(0.5), area.zw - 0.5);
+    vec3 above = mix(palette[fetch(first) & 15u],
+                     palette[fetch(vec2(second.x, first.y)) & 15u], part.x);
+    vec3 below = mix(palette[fetch(vec2(first.x, second.y)) & 15u],
+                     palette[fetch(second) & 15u], part.x);
+    color = vec4(mix(above, below, part.y), 1.0);
+    return;
+  }
   if (!overlay) {
     color = vec4(palette[fetch(pos) & 15u], 1.0);
     return;
@@ -115,6 +140,7 @@ layout(location = 0) in float height;
 uniform mat4 matrix;
 uniform ivec4 grid;         // width in vertices, detail, first cell x and y
 uniform vec2 origin;         // camera
+uniform bool all_around;
 out vec3 position;          // cells, relative to the camera to keep precision
 out float depth;
 void main()
@@ -122,7 +148,7 @@ void main()
   vec2 cell = vec2(grid.zw) + vec2(gl_VertexID % grid.x, gl_VertexID / grid.x) / float(grid.y);
   position = vec3(cell - origin, height / 128.0);
   gl_Position = matrix * vec4(cell, height, 1.0);
-  depth = gl_Position.w;
+  depth = all_around ? length(position.xy) : gl_Position.w;
 }
 )";
 
@@ -181,6 +207,22 @@ void main()
 {
   uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   gl_Position = vec4(mix(area.xy, area.zw, uv), z, 1.0);
+}
+)";
+
+// The same with a place in the landscape
+constexpr char BILLBOARD_VERTEX[] = R"(#version 330 core
+uniform mat4 matrix;
+uniform vec3 origin;        // center of the bottom
+uniform vec3 size;          // to the right side, height
+uniform float nearer;
+out vec2 uv;
+void main()
+{
+  uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  vec3 offset = vec3(size.xy * (uv.x * 2.0 - 1.0), size.z * uv.y);
+  gl_Position = matrix * vec4(origin + offset, 1.0);
+  gl_Position.z -= nearer;
 }
 )";
 
@@ -352,6 +394,8 @@ Renderer::Renderer()
 
   m_object_program = link_program(OBJECT_VERTEX, OBJECT_FRAGMENT);
   m_model_program = link_program(MODEL_VERTEX, MODEL_FRAGMENT);
+  m_billboard_program = link_program(BILLBOARD_VERTEX, OBJECT_FRAGMENT);
+  m_panel_program = link_program(PICTURE_VERTEX, PANEL_FRAGMENT);
 
   glGenTextures(1, &m_shape_texture);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
@@ -402,6 +446,8 @@ Renderer::~Renderer()
     glDeleteBuffers(1, &model.vertices);
     glDeleteVertexArrays(1, &model.vao);
   }
+  glDeleteProgram(m_panel_program);
+  glDeleteProgram(m_billboard_program);
   glDeleteProgram(m_model_program);
   glDeleteBuffers(1, &m_indices);
   glDeleteBuffers(1, &m_heights);
@@ -474,7 +520,20 @@ void Renderer::update_models()
   }
 }
 
-void Renderer::draw_models(Machine const& machine, RiftView const& view, double time)
+void Renderer::set_object_colors(Machine const& machine, unsigned program)
+{
+  auto const set_color = [&](char const* name, int color) {
+    glUniform3fv(glGetUniformLocation(program, name), 1,
+                 to_rgb(machine.palette()[color]).data());
+  };
+  glUniform1i(glGetUniformLocation(program, "shapes"), 0);
+  set_color("black", 0);
+  set_color("white", 1);
+  set_color("sky", rift_sky_color(machine.sys().ram));
+}
+
+void Renderer::draw_models(Machine const& machine, RiftView const& view, double time,
+                           Matrix const& matrix, bool all_around)
 {
   unsigned const program = m_model_program;
   auto const uniform = [&](char const* name) { return glGetUniformLocation(program, name); };
@@ -482,8 +541,6 @@ void Renderer::draw_models(Machine const& machine, RiftView const& view, double 
     glUniform3fv(uniform(name), 1, to_rgb(machine.palette()[color]).data());
   };
   RiftCamera const& camera = view.camera;
-  std::array<float, 16> matrix{};
-  rift_matrix(camera, matrix.data());
 
   update_shapes(machine.sys().ram);
   update_models();
@@ -491,17 +548,15 @@ void Renderer::draw_models(Machine const& machine, RiftView const& view, double 
   glUniformMatrix4fv(uniform("matrix"), 1, GL_FALSE, matrix.data());
   glUniform3f(uniform("camera"), static_cast<float>(camera.x), static_cast<float>(camera.y),
               static_cast<float>(camera.height));
-  glUniform1i(uniform("shapes"), 0);
-  set_color("black", 0);
-  set_color("white", 1);
-  set_color("sky", rift_sky_color(machine.sys().ram));
+  set_object_colors(machine, program);
 
   glEnable(GL_DEPTH_TEST);
   size_t const count = m_original_distance ? RiftView::GAME_OBJECTS : view.objects.size();
   for (size_t i = 0; i < count; ++i) {
     RiftObject const& object = view.objects[i];
     RiftModel place;
-    if (!object.visible || !rift_model(camera, object, time, place) || place.depth >= VIEW_DISTANCE) {
+    if (!object.visible || !rift_model(camera, object, time, place, all_around) ||
+        place.depth >= VIEW_DISTANCE) {
       continue;
     }
     glUniform3f(uniform("origin"), place.x, place.y, place.height);
@@ -543,10 +598,7 @@ void Renderer::draw_objects(Machine const& machine, RiftView const& view)
   };
   glUseProgram(program);
   update_shapes(machine.sys().ram);
-  glUniform1i(glGetUniformLocation(program, "shapes"), 0);
-  set_color("black", 0);
-  set_color("white", 1);
-  set_color("sky", rift_sky_color(machine.sys().ram));
+  set_object_colors(machine, program);
 
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
@@ -570,7 +622,56 @@ void Renderer::draw_objects(Machine const& machine, RiftView const& view)
   glDisable(GL_DEPTH_TEST);
 }
 
-void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
+void Renderer::draw_billboards(Machine const& machine, RiftView const& view, double time,
+                               Matrix const& matrix)
+{
+  RiftCamera const& camera = view.camera;
+  std::vector<std::pair<RiftModel, RiftObject const*>> places;
+  size_t const count = m_original_distance ? RiftView::GAME_OBJECTS : view.objects.size();
+  for (size_t i = 0; i < count; ++i) {
+    RiftObject const& object = view.objects[i];
+    RiftModel place;
+    if (object.visible && rift_model(camera, object, time, place, true) &&
+        place.depth < VIEW_DISTANCE) {
+      places.emplace_back(place, &object);
+    }
+  }
+  std::sort(places.begin(), places.end(),
+            [](auto const& a, auto const& b) { return a.first.depth > b.first.depth; });
+
+  unsigned const program = m_billboard_program;
+  auto const uniform = [&](char const* name) { return glGetUniformLocation(program, name); };
+  update_shapes(machine.sys().ram);
+  glUseProgram(program);
+  glUniformMatrix4fv(uniform("matrix"), 1, GL_FALSE, matrix.data());
+  set_object_colors(machine, program);
+
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_FALSE);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  glBindVertexArray(m_empty_vao);
+  for (auto const& [place, object] : places) {
+    // Always seen from the front. The distance is that to the seat, both eyes
+    // have to see the same picture.
+    float const half_width = SHAPE_WIDTH / 2.0f * place.column / place.depth;
+    glUniform3f(uniform("origin"), place.x, place.y, place.height);
+    glUniform3f(uniform("size"), (place.y - static_cast<float>(camera.y)) * half_width,
+                (static_cast<float>(camera.x) - place.x) * half_width, SHAPE_HEIGHT * place.row);
+    glUniform1f(uniform("nearer"), place.nearer);
+    glUniform1f(uniform("shape"), static_cast<float>(object->shape));
+    glUniform1f(uniform("fog"), m_original_distance ? 0.0f : fog_amount(place.depth));
+    glUniform1f(uniform("dissolved"), static_cast<float>(object->dissolved));
+    glUniform3fv(uniform("object"), 1, to_rgb(machine.palette()[object->color]).data());
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_DEPTH_TEST);
+}
+
+void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera,
+                              Matrix const& matrix, bool all_around)
 {
   update_mesh(machine.sys().ram);
 
@@ -585,9 +686,8 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
 
   unsigned const program = m_landscape_program;
   glUseProgram(program);
-  std::array<float, 16> matrix{};
-  rift_matrix(camera, matrix.data());
   glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE, matrix.data());
+  glUniform1i(glGetUniformLocation(program, "all_around"), all_around);
   glUniform4i(glGetUniformLocation(program, "grid"), Landscape::WIDTH, Landscape::DETAIL,
               Landscape::MIN_X, Landscape::MIN_Y);
   glUniform2f(glGetUniformLocation(program, "origin"), static_cast<float>(camera.x),
@@ -617,17 +717,70 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
   glDisable(GL_DEPTH_TEST);
 }
 
-void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view, double time,
-                    int width, int height)
+void Renderer::begin_picture(Machine const& machine)
 {
-  int const picture_width = machine.width();
-  int const picture_height = machine.height();
-
   machine.render_indexed(m_pixels);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m_picture);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, picture_width, picture_height, 0, GL_RED_INTEGER,
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R8UI, machine.width(), machine.height(), 0, GL_RED_INTEGER,
                GL_UNSIGNED_BYTE, m_pixels.data());
+
+  glUseProgram(m_picture_program);
+  std::array<std::array<float, 3>, 16> palette{};
+  std::transform(machine.palette(), machine.palette() + 16, palette.begin(), to_rgb);
+  glUniform3fv(glGetUniformLocation(m_picture_program, "palette"), 16, palette[0].data());
+  glUniform1i(glGetUniformLocation(m_picture_program, "picture"), 0);
+}
+
+void Renderer::draw_picture(Area const& area, Matrix const& matrix,
+                            std::array<float, 4> const& corners)
+{
+  unsigned const program = m_picture_program;
+  glBindTexture(GL_TEXTURE_2D, m_picture);
+  glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "overlay"), 0);
+  glUniform4f(glGetUniformLocation(program, "area"), static_cast<float>(area[0]),
+              static_cast<float>(area[1]), static_cast<float>(area[2]),
+              static_cast<float>(area[3]));
+  glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE, matrix.data());
+  glUniform4fv(glGetUniformLocation(program, "corners"), 1, corners.data());
+  glBindVertexArray(m_empty_vao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Renderer::draw_overlay(Machine const& machine, RiftCamera const& camera, Matrix const& matrix,
+                            std::array<float, 4> const& corners)
+{
+  unsigned const program = m_picture_program;
+  RiftFrame const& frame = machine.rift_frame();
+  RiftCamera const& picture_camera = frame.view.camera;
+  glBindTexture(GL_TEXTURE_2D, m_picture);
+  glUseProgram(program);
+  glUniform4f(glGetUniformLocation(program, "area"), VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT);
+  glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE, matrix.data());
+  glUniform4fv(glGetUniformLocation(program, "corners"), 1, corners.data());
+  glUniform1i(glGetUniformLocation(program, "robot"), frame.robot_sprites);
+  glUniform1i(glGetUniformLocation(program, "overlay"), 1);
+  glUniform3ui(glGetUniformLocation(program, "landscape"), rift_sky_color(machine.sys().ram),
+               frame.ground_color, frame.ridge_color);
+  glUniform1f(glGetUniformLocation(program, "yaw"),
+              static_cast<float>(std::remainder(camera.heading - picture_camera.heading,
+                                                2 * 3.14159265358979)));
+  glUniform2f(glGetUniformLocation(program, "tilt"),
+              static_cast<float>(camera.tilt - picture_camera.tilt),
+              static_cast<float>(camera.roll - picture_camera.roll));
+  glBindVertexArray(m_empty_vao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view, double time,
+                    int width, int height)
+{
+  constexpr Matrix IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  constexpr std::array<float, 4> WHOLE_VIEWPORT = {-1, -1, 1, 1};
+
+  int const picture_width = machine.width();
+  int const picture_height = machine.height();
 
   // Letterbox
   float const aspect_width = static_cast<float>(picture_width) * PIXEL_ASPECT;
@@ -638,16 +791,15 @@ void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view,
   float const top =
     (static_cast<float>(height) - static_cast<float>(picture_height) * scale) / 2;
 
-  /** Set the viewport to an area of the picture, gives the area on whole pixels */
-  auto const set_area = [&](int x, int y, int w, int h) {
+  /** Set the viewport to an area of the picture on whole pixels */
+  auto const set_area = [&](Area const& area) {
+    auto const [x, y, w, h] = area;
     int const x0 = static_cast<int>(std::lround(left + static_cast<float>(x) * scale_x));
     int const x1 = static_cast<int>(std::lround(left + static_cast<float>(x + w) * scale_x));
     int const y0 = static_cast<int>(std::lround(top + static_cast<float>(y) * scale));
     int const y1 = static_cast<int>(std::lround(top + static_cast<float>(y + h) * scale));
     glViewport(x0, height - y1, x1 - x0, y1 - y0);
     glScissor(x0, height - y1, x1 - x0, y1 - y0);
-    glUniform4f(glGetUniformLocation(m_picture_program, "area"), static_cast<float>(x),
-                static_cast<float>(y), static_cast<float>(w), static_cast<float>(h));
   };
 
   glDisable(GL_SCISSOR_TEST);
@@ -655,45 +807,120 @@ void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view,
   glClearColor(0, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT);
 
-  unsigned const program = m_picture_program;
-  glUseProgram(program);
-  std::array<std::array<float, 3>, 16> palette{};
-  std::transform(machine.palette(), machine.palette() + 16, palette.begin(), to_rgb);
-  glUniform3fv(glGetUniformLocation(program, "palette"), 16, palette[0].data());
-  glUniform1i(glGetUniformLocation(program, "picture"), 0);
-  glUniform1i(glGetUniformLocation(program, "overlay"), 0);
-  set_area(0, 0, picture_width, picture_height);
-  glBindVertexArray(m_empty_vao);
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  begin_picture(machine);
+  glUniform1i(glGetUniformLocation(m_picture_program, "smooth_edges"), 0);
+  Area const whole = {0, 0, picture_width, picture_height};
+  set_area(whole);
+  draw_picture(whole, IDENTITY, WHOLE_VIEWPORT);
 
   if (view) {
-    RiftCamera const& camera = view->camera;
-    set_area(VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT);
+    Matrix matrix{};
+    rift_matrix(view->camera, matrix.data());
+    set_area({VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT});
     glEnable(GL_SCISSOR_TEST);
-    draw_landscape(machine, camera);
+    draw_landscape(machine, view->camera, matrix, false);
     if (m_solid_objects) {
-      draw_models(machine, *view, time);
+      draw_models(machine, *view, time, matrix, false);
     } else {
       draw_objects(machine, *view);
     }
+    draw_overlay(machine, view->camera, IDENTITY, WHOLE_VIEWPORT);
+    glDisable(GL_SCISSOR_TEST);
+  }
+  glBindVertexArray(0);
+}
 
-    RiftFrame const& frame = machine.rift_frame();
-    RiftCamera const& picture_camera = frame.view.camera;
-    glBindTexture(GL_TEXTURE_2D, m_picture);
+void Renderer::draw_eye(Machine const& machine, std::optional<RiftView> const& view, double time,
+                        vr::Eye const& eye, int width, int height, unsigned menu)
+{
+  constexpr double CELL_SIZE = 32;        // metres, the eyes are then 2 m above the ground
+  constexpr double COCKPIT_DISTANCE = 0.8;
+  constexpr double SCREEN_DISTANCE = 2;   // of the pictures outside of a rift
+  constexpr double SCREEN_SCALE = 0.7;
+  constexpr double NEAR = 0.05;
+  constexpr double FAR = 100;
+
+  // What the game shows on the screen, a row above the view and one below
+  constexpr int SCREEN_TOP = 36;
+  constexpr int SCREEN_BOTTOM = 236;
+  constexpr int VIEW_BOTTOM = VIEW_Y + VIEW_HEIGHT;
+
+  auto const to_float = [](vr::Matrix const& matrix) {
+    Matrix result{};
+    std::transform(matrix.begin(), matrix.end(), result.begin(),
+                   [](double v) { return static_cast<float>(v); });
+    return result;
+  };
+  /** Rectangle at a distance, the middle of the 3D view is straight ahead. From
+      the seat an area has the size it has for the game's projection. */
+  auto const corners = [](Area const& area, double scale) {
+    double const x = VIEW_X + VIEW_WIDTH / 2.0;
+    double const y = VIEW_Y + VIEW_HEIGHT / 2.0;
+    double const line = scale / RIFT_FOCAL_LENGTH;
+    double const column = line * double(PIXEL_ASPECT);
+    return std::array<float, 4>{
+      static_cast<float>((area[0] - x) * column),
+      static_cast<float>((y - area[1] - area[3]) * line),
+      static_cast<float>((area[0] + area[2] - x) * column),
+      static_cast<float>((y - area[1]) * line),
+    };
+  };
+  vr::Matrix const projection = vr::projection(eye, NEAR, FAR);
+  auto const at_distance = [&](vr::Matrix const& eye_view, double distance) {
+    return to_float(
+      vr::multiply(projection, vr::multiply(eye_view, vr::pose(0, 0, 0, 1, {0, 0, -distance}))));
+  };
+
+  glDisable(GL_SCISSOR_TEST);
+  glViewport(0, 0, width, height);
+  Area const whole = {0, 0, machine.width(), machine.height()};
+  bool const cockpit = machine.in_rift();
+  double const distance = cockpit ? COCKPIT_DISTANCE : SCREEN_DISTANCE;
+  double const scale = distance * (cockpit ? 1 : SCREEN_SCALE);
+  Matrix const picture_matrix = at_distance(eye.view, distance);
+
+  begin_picture(machine);
+  glUniform1i(glGetUniformLocation(m_picture_program, "smooth_edges"), 1);
+  if (view) {
+    vr::Matrix scene{};
+    rift_scene_matrix(view->camera, scene.data());
+    Matrix const matrix = to_float(
+      vr::multiply(vr::projection(eye, RIFT_NEAR, RIFT_FAR),
+                   vr::multiply(vr::scale_distance(eye.view, 1 / CELL_SIZE), scene)));
+    draw_landscape(machine, view->camera, matrix, true);
+    if (m_solid_objects) {
+      draw_models(machine, *view, time, matrix, true);
+    } else {
+      draw_billboards(machine, *view, time, matrix);
+    }
+
+    // Crosshair and shots are at infinity, so that both eyes and any place of the
+    // head see them on the target
+    draw_overlay(machine, view->camera, at_distance(vr::scale_distance(eye.view, 0), 1),
+                 corners({VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT}, 1));
+    for (Area const& area : {Area{VIEW_X, SCREEN_TOP, VIEW_WIDTH, VIEW_Y - SCREEN_TOP},
+                             Area{VIEW_X, VIEW_BOTTOM, VIEW_WIDTH, SCREEN_BOTTOM - VIEW_BOTTOM}}) {
+      draw_picture(area, picture_matrix, corners(area, scale));
+    }
+  } else {
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_picture(whole, picture_matrix, corners(whole, scale));
+  }
+
+  if (menu) {
+    unsigned const program = m_panel_program;
     glUseProgram(program);
-    glUniform1i(glGetUniformLocation(program, "robot"), frame.robot_sprites);
-    glUniform1i(glGetUniformLocation(program, "overlay"), 1);
-    glUniform3ui(glGetUniformLocation(program, "landscape"),
-                 rift_sky_color(machine.sys().ram), frame.ground_color, frame.ridge_color);
-    glUniform1f(glGetUniformLocation(program, "yaw"),
-                static_cast<float>(std::remainder(camera.heading - picture_camera.heading,
-                                                  2 * 3.14159265358979)));
-    glUniform2f(glGetUniformLocation(program, "tilt"),
-                static_cast<float>(camera.tilt - picture_camera.tilt),
-                static_cast<float>(camera.roll - picture_camera.roll));
+    glBindTexture(GL_TEXTURE_2D, menu);
+    glUniform1i(glGetUniformLocation(program, "panel"), 0);
+    glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE,
+                       picture_matrix.data());
+    glUniform4fv(glGetUniformLocation(program, "corners"), 1, corners(whole, scale).data());
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(m_empty_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
   }
   glBindVertexArray(0);
 }

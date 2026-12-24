@@ -92,6 +92,8 @@ Overlay::Overlay()
 
 Overlay::~Overlay()
 {
+  glDeleteFramebuffers(1, &m_framebuffer);
+  glDeleteTextures(1, &m_target);
   glDeleteBuffers(1, &m_buffer);
   glDeleteVertexArrays(1, &m_vao);
   glDeleteTextures(1, &m_texture);
@@ -292,7 +294,7 @@ void Overlay::flush(int width, int height)
   glUniform2f(glGetUniformLocation(m_program, "size"), static_cast<float>(width),
               static_cast<float>(height));
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glBindVertexArray(m_vao);
   glBindBuffer(GL_ARRAY_BUFFER, m_buffer);
   glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_vertices.size() * sizeof(Vertex)),
@@ -329,4 +331,32 @@ void Overlay::draw(Menu const& menu, Machine const& machine, int width, int heig
     this->menu(menu, width, height);
   }
   flush(width, height);
+}
+
+unsigned Overlay::draw_texture(Menu const& menu, Machine const& machine)
+{
+  constexpr int SCALE = 4;
+  int const height = machine.height() * SCALE;
+  int const width = static_cast<int>(
+    std::lround(static_cast<float>(machine.width() * SCALE) * Renderer::PIXEL_ASPECT));
+  if (m_framebuffer == 0) {
+    glGenTextures(1, &m_target);
+    glBindTexture(GL_TEXTURE_2D, m_target);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &m_framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_target, 0);
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(0, 0, 0, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  draw(menu, machine, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindTexture(GL_TEXTURE_2D, m_target);
+  glGenerateMipmap(GL_TEXTURE_2D);
+  return m_target;
 }

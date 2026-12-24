@@ -5,7 +5,8 @@
 #include <stdexcept>
 #include <string>
 
-GlWindow::GlWindow(char const* title, int width, int height, SDL_WindowFlags flags)
+GlWindow::GlWindow(char const* title, int width, int height, SDL_WindowFlags flags,
+                   bool antialias)
 {
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -13,6 +14,9 @@ GlWindow::GlWindow(char const* title, int width, int height, SDL_WindowFlags fla
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   // Try with antialiasing first, not every driver has it
   for (int const samples : {4, 0}) {
+    if (samples && !antialias) {
+      continue;
+    }
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples ? 1 : 0);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
     m_window = SDL_CreateWindow(title, width, height, flags | SDL_WINDOW_OPENGL);

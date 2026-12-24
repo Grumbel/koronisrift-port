@@ -19,6 +19,14 @@ constexpr int VIEW_Y = 84;
 constexpr int VIEW_WIDTH = 320;
 constexpr int VIEW_HEIGHT = 96;
 
+/** Depth range in cells of all projections */
+constexpr double RIFT_NEAR = 0.03;
+constexpr double RIFT_FAR = 40;
+
+/** Distance in lines from which the picture has the same angles as the scene of
+    rift_scene_matrix(). One unit of side/depth is 192 pixels. */
+constexpr double RIFT_FOCAL_LENGTH = 192 * 0.9365;
+
 struct RiftCamera
 {
   double x = 0; // cells
@@ -74,6 +82,11 @@ uint8_t rift_sky_color(uint8_t const* ram);
     projection as the game */
 void rift_matrix(RiftCamera const& camera, float matrix[16]);
 
+/** Column major matrix for (x, y, height, 1) that gives cells to the right, up and
+    back from the camera. This is not distorted: seen from the camera, everything
+    is in the direction in which the picture shows it. */
+void rift_scene_matrix(RiftCamera const& camera, double matrix[16]);
+
 /** Where the picture of an object is, in normalized device coordinates */
 struct RiftSprite
 {
@@ -97,9 +110,10 @@ struct RiftModel
 };
 
 /** Saucers spin with the time in seconds. Returns false if the object is not in
-    front of the camera */
+    front of the camera, or too close if the view is all around. The depth is then
+    the distance. */
 bool rift_model(RiftCamera const& camera, RiftObject const& object, double time,
-                RiftModel& model);
+                RiftModel& model, bool all_around = false);
 
 /** Moves camera and objects smoothly from one of the game's pictures to the next */
 class RiftMotion

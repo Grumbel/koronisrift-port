@@ -34,11 +34,14 @@ constexpr char USAGE[] =
   "                  the letters u d l r (D-pad) a (fire) x (action)\n"
   "  shot:FILE.ppm   Write a screenshot\n"
   "  gl:FILE.ppm     Write a screenshot of the new graphics, uses OpenGL\n"
+  "  vr:YAW,PITCH,DISTANCE:FILE.ppm  The same for both eyes of a headset, side by\n"
+  "                  side. Degrees to the right and up, millimeters between the eyes\n"
   "  size:WIDTHxHEIGHT  Size of these screenshots, before the first one\n"
   "  distance:original or distance:far  View distance of these screenshots\n"
   "  objects:3d or objects:pictures  Saucers, hulks and robot of these screenshots\n"
   "  menu:KEYS[:FILE.ppm]  Open the menu, use it with the keys u d l r (move)\n"
-  "                  a (confirm) b (back) and write a screenshot\n"
+  "                  a (confirm) b (back) and write a screenshot. With vr: before\n"
+  "                  FILE it is one of vr:0,0,64\n"
   "  ram:FILE        Write the 64 KiB RAM\n"
   "  trace:SECONDS:FILE  Run and record the executed code, see trace.hpp\n"
   "  colors:N        Fail unless the screen has at least N colors\n";
@@ -71,37 +74,99 @@ struct GlOutput
 
 Settings g_settings;
 
-void write_gl_ppm(Machine const& machine, std::string const& path, Menu const* menu = nullptr)
+GlOutput& gl_output()
 {
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     throw std::runtime_error(SDL_GetError());
   }
   static GlOutput output;
+  output.renderer.set_original_distance(g_settings.original_distance);
+  output.renderer.set_solid_objects(g_settings.solid_objects);
+  return output;
+}
+
+/** Pictures of the size of the output, side by side */
+class GlImage
+{
+public:
+  /** Add the current framebuffer */
+  void add();
+  void write(std::string const& path) const;
+
+private:
+  std::vector<std::vector<char>> m_pictures;
+};
+
+void GlImage::add()
+{
+  auto& pixels = m_pictures.emplace_back(static_cast<size_t>(GlOutput::width) * 3 *
+                                         static_cast<size_t>(GlOutput::height));
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, GlOutput::width, GlOutput::height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+}
+
+void GlImage::write(std::string const& path) const
+{
+  size_t const row = static_cast<size_t>(GlOutput::width) * 3;
+  std::ofstream out(path, std::ios::binary);
+  out << "P6 " << static_cast<size_t>(GlOutput::width) * m_pictures.size() << ' '
+      << GlOutput::height << " 255\n";
+  for (size_t y = static_cast<size_t>(GlOutput::height); y-- > 0;) {
+    for (auto const& pixels : m_pictures) {
+      out.write(pixels.data() + y * row, static_cast<std::streamsize>(row));
+    }
+  }
+  if (!out.flush()) {
+    throw std::runtime_error("cannot write " + path);
+  }
+}
+
+void write_gl_ppm(Machine const& machine, std::string const& path, Menu const* menu = nullptr)
+{
+  GlOutput& output = gl_output();
   std::optional<RiftView> view;
   if (machine.in_rift()) {
     view = machine.rift_frame().view;
   }
   int const width = GlOutput::width;
   int const height = GlOutput::height;
-  output.renderer.set_original_distance(g_settings.original_distance);
-  output.renderer.set_solid_objects(g_settings.solid_objects);
   output.renderer.draw(machine, view, machine.time(), width, height);
   if (menu) {
     output.overlay.draw(*menu, machine, width, height);
   }
+  GlImage image;
+  image.add();
+  image.write(path);
+}
 
-  size_t const row = static_cast<size_t>(width) * 3;
-  std::vector<char> pixels(row * static_cast<size_t>(height));
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-  std::ofstream out(path, std::ios::binary);
-  out << "P6 " << width << ' ' << height << " 255\n";
-  for (size_t y = static_cast<size_t>(height); y-- > 0;) {
-    out.write(pixels.data() + y * row, static_cast<std::streamsize>(row));
+/** head is YAW,PITCH,DISTANCE as in the usage */
+void write_vr_ppm(Machine const& machine, std::string const& head, std::string const& path,
+                  Menu const* menu = nullptr)
+{
+  constexpr double DEGREE = 3.14159265358979 / 180;
+  double yaw = 0;
+  double pitch = 0;
+  double distance = 0;
+  if (sscanf(head.c_str(), "%lf,%lf,%lf", &yaw, &pitch, &distance) != 3) {
+    throw std::runtime_error("bad direction of the head: " + head);
   }
-  if (!out.flush()) {
-    throw std::runtime_error("cannot write " + path);
+  GlOutput& output = gl_output();
+  std::optional<RiftView> view;
+  if (machine.in_rift()) {
+    view = machine.rift_frame().view;
   }
+  unsigned const texture = menu ? output.overlay.draw_texture(*menu, machine) : 0;
+  int const width = GlOutput::width;
+  int const height = GlOutput::height;
+  // 90 degrees wide
+  auto const eyes = vr::make_eyes(yaw * DEGREE, pitch * DEGREE, distance / 1000, 1,
+                                  static_cast<double>(height) / width);
+  GlImage image;
+  for (auto const& eye : eyes) {
+    output.renderer.draw_eye(machine, view, machine.time(), eye, width, height, texture);
+    image.add();
+  }
+  image.write(path);
 }
 
 size_t count_colors(Machine const& machine)
@@ -129,7 +194,13 @@ void use_menu(Machine& machine, std::string const& save_dir, std::string const& 
     }
   }
   if (colon != arg.npos) {
-    write_gl_ppm(machine, arg.substr(colon + 1), menu.is_open() ? &menu : nullptr);
+    Menu const* const shown = menu.is_open() ? &menu : nullptr;
+    std::string const path = arg.substr(colon + 1);
+    if (path.starts_with("vr:")) {
+      write_vr_ppm(machine, "0,0,64", path.substr(3), shown);
+    } else {
+      write_gl_ppm(machine, path, shown);
+    }
   }
 }
 
@@ -183,6 +254,13 @@ void execute(Machine& machine, std::string const& save_dir, std::string const& c
   } else if (verb == "gl") {
     machine.run_frame();
     write_gl_ppm(machine, arg);
+  } else if (verb == "vr") {
+    auto const path = arg.find(':');
+    if (path == arg.npos) {
+      throw std::runtime_error("vr needs a file name");
+    }
+    machine.run_frame();
+    write_vr_ppm(machine, arg.substr(0, path), arg.substr(path + 1));
   } else if (verb == "size") {
     if (sscanf(arg.c_str(), "%dx%d", &GlOutput::width, &GlOutput::height) != 2) {
       throw std::runtime_error("bad size: " + arg);

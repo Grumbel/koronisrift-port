@@ -23,6 +23,7 @@
 #include "menu.hpp"
 #include "overlay.hpp"
 #include "renderer.hpp"
+#include "vr.hpp"
 
 namespace {
 
@@ -45,14 +46,16 @@ constexpr char USAGE[] =
   "  --skip-intro      Go directly to the game, without crack intro and trainer\n"
   "  --original        Start with the original graphics\n"
   "  --fullscreen      Start in fullscreen\n"
+  "  --vr              Use a head-mounted display with OpenXR\n"
   "  --verbose         Log disk access\n"
   "  -h, --help        Show this help\n"
   "\n"
   "Keys: Cursor keys and Ctrl are the joystick, Escape is RUN/STOP, other keys\n"
   "are typed. F2: switch between new and original graphics, Tab: fast forward,\n"
-  "F9: swap joystick port, F10: menu, F11: fullscreen\n"
+  "F9: swap joystick port, F10: menu, F11: fullscreen,\n"
+  "F12: with --vr, look straight ahead\n"
   "Gamepad: left stick drives, right stick aims, A shoots, D-pad and X use the\n"
-  "buttons, Start: menu, Back: like F2\n";
+  "buttons, Start: menu, Back: like F2, press right stick: like F12\n";
 
 struct Options
 {
@@ -62,6 +65,7 @@ struct Options
   bool skip_intro = false;
   bool original = false;
   bool fullscreen = false;
+  bool vr = false;
   bool verbose = false;
 };
 
@@ -91,6 +95,8 @@ std::optional<Options> parse_args(int argc, char** argv)
       opts.original = true;
     } else if (arg == "--fullscreen") {
       opts.fullscreen = true;
+    } else if (arg == "--vr") {
+      opts.vr = true;
     } else if (arg == "--verbose") {
       opts.verbose = true;
     } else if (arg.starts_with('-')) {
@@ -279,6 +285,7 @@ private:
   void after_menu();
   void update(double elapsed);
   void draw(double elapsed);
+  bool draw_vr(std::optional<RiftView> const& view, int width, int height);
   void queue_audio(float const* samples, int count);
   double queued_audio() const;
 
@@ -300,6 +307,7 @@ private:
   GlWindow m_window;
   Renderer m_renderer;
   Overlay m_overlay;
+  std::unique_ptr<VrSession> m_vr; // needs the window
   RiftMotion m_motion;
   double m_clock = 0; // emulated time as shown
   std::vector<Handle<SDL_Gamepad>> m_gamepads;
@@ -326,11 +334,16 @@ App::App(Options const& opts, std::filesystem::path const& save_dir)
     m_menu(SaveStates(save_dir / "states"), m_machine, m_settings),
     m_window("Koronis Rift", WINDOW_WIDTH, WINDOW_HEIGHT,
              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-               (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0))
+               (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
+             !opts.vr) // the headset has its own, for mirror()
 {
   m_machine.set_verbose(opts.verbose);
 
-  if (!SDL_GL_SetSwapInterval(-1)) { // adaptive
+  if (opts.vr) {
+    m_vr = std::make_unique<VrSession>();
+    SDL_Log("OpenXR: %s", m_vr->description().c_str());
+    SDL_GL_SetSwapInterval(0); // the headset sets the pace
+  } else if (!SDL_GL_SetSwapInterval(-1)) { // adaptive
     SDL_GL_SetSwapInterval(1);
   }
 
@@ -429,6 +442,14 @@ void App::handle_event(SDL_Event const& event)
 {
   bool const toggles_fullscreen =
     event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11;
+  bool const recenters =
+    (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12 && !event.key.repeat) ||
+    (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+     event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+  if (m_vr && recenters) {
+    m_vr->recenter();
+    return;
+  }
   if (m_menu.is_open() && !toggles_fullscreen &&
       (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP ||
        event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
@@ -549,6 +570,26 @@ void App::update(double elapsed)
   }
 }
 
+/** Returns false if the headset shows nothing */
+bool App::draw_vr(std::optional<RiftView> const& view, int width, int height)
+{
+  auto const eyes = m_vr->begin_frame();
+  m_quit |= m_vr->exit_requested();
+  if (!eyes) {
+    return false;
+  }
+  unsigned const menu = m_menu.is_open() ? m_overlay.draw_texture(m_menu, m_machine) : 0;
+  for (int i = 0; i < 2; ++i) {
+    m_vr->begin_eye(i);
+    m_renderer.draw_eye(m_machine, view, m_clock, (*eyes)[static_cast<size_t>(i)],
+                        m_vr->width(i), m_vr->height(i), menu);
+    m_vr->end_eye(i);
+  }
+  m_vr->end_frame();
+  m_vr->mirror(width, height);
+  return true;
+}
+
 void App::draw(double elapsed)
 {
   // The machine advances in steps of a frame, follow it smoothly
@@ -571,9 +612,11 @@ void App::draw(double elapsed)
   SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
   m_renderer.set_original_distance(m_settings.original_distance);
   m_renderer.set_solid_objects(m_settings.solid_objects);
-  m_renderer.draw(m_machine, view, m_clock, width, height);
-  if (m_menu.is_open()) {
-    m_overlay.draw(m_menu, m_machine, width, height);
+  if (!m_vr || !draw_vr(view, width, height)) {
+    m_renderer.draw(m_machine, view, m_clock, width, height);
+    if (m_menu.is_open()) {
+      m_overlay.draw(m_menu, m_machine, width, height);
+    }
   }
   SDL_GL_SwapWindow(m_window.get());
 }
@@ -610,6 +653,10 @@ try {
     return EXIT_SUCCESS;
   }
   SDL_SetAppMetadata("Koronis Rift", "0.1.0", "koronisrift");
+  if (opts->vr && !SDL_getenv("SDL_VIDEO_DRIVER") && !SDL_getenv("SDL_VIDEODRIVER")) {
+    // SteamVR only supports GLX, that is X11
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+  }
   check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
   SdlQuit const quit;
   if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {

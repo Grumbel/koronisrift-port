@@ -62,6 +62,23 @@ the original does not show yet. "View distance" in the menu changes that: with
 "Original" the landscape ends where it does in the game, has its two shades
 instead of fog, and only the hulk next to the rover is visible.
 
+## Virtual reality
+
+`--vr` shows the game on a headset with OpenXR. Start SteamVR, Monado or WiVRn
+first:
+
+    nix run .#with-vice-roms -- --vr --skip-intro ../KORONISR.D64
+
+The landscape is all around, the cockpit is a flat picture in front of you with
+the 3D view cut out. Straight ahead everything is where the game's own picture has
+it, so aiming is the same. Everything outside of the rifts, and the original
+graphics, are a flat screen. F12 or pressing the right stick makes the current
+place and direction of the head the new center.
+
+Keyboard and gamepad work as usual, the controllers of the headset are not
+supported. The window needs the focus, it shows the picture of the left eye. See
+[docs/vr.md](docs/vr.md) for details and problems with SteamVR on NixOS.
+
 ## Menu
 
 Start on the gamepad or F10 stops the game and opens a menu:
@@ -96,6 +113,7 @@ all options.
 | F9               | Swap joystick port                   |
 | F10              | Menu                                 |
 | F11              | Fullscreen                           |
+| F12              | With `--vr`: look straight ahead     |
 
 With a gamepad the rover does not follow the crosshair, both can be used at the
 same time:
@@ -109,6 +127,7 @@ same time:
 | X                        | Press the selected button                       |
 | Start                    | Menu, A selects and B goes back                 |
 | Back                     | New or original graphics                        |
+| Press right stick        | With `--vr`: look straight ahead                |
 
 A and X are the lower and left one of the four buttons, whatever is printed on
 them. Everywhere else sticks and D-pad are the joystick, A and X are fire. The
@@ -124,7 +143,10 @@ Saved games are stored in `~/.local/share/koronisrift/`, those of the menu in
 
 ## Building
 
+    nix develop
     cmake -B build -G Ninja && cmake --build build && ctest --test-dir build
+
+OpenXR is used if CMake finds its loader, `-DKORONIS_OPENXR=OFF` turns it off.
 
 ## Development
 
@@ -150,7 +172,7 @@ repository:
     tools/terrain.py --map rift.bin
 
 `gl:FILE.ppm` instead of `shot:` gives a screenshot of the new graphics, with
-solid models after `objects:3d`.
+solid models after `objects:3d`. `vr:0,0,64:FILE.ppm` shows both eyes of a headset.
 `menu:KEYS` uses the menu: `menu:daa` makes a new savegame in `SAVE_DIR`, and
 `menu:ddaa` loads the newest one, which is faster than playing to that point.
 

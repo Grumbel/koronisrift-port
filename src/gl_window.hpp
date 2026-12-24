@@ -8,7 +8,9 @@
 class GlWindow
 {
 public:
-  GlWindow(char const* title, int width, int height, SDL_WindowFlags flags);
+  /** A window with antialiasing can not be the target of a scaled copy */
+  GlWindow(char const* title, int width, int height, SDL_WindowFlags flags,
+           bool antialias = true);
   ~GlWindow();
   GlWindow(GlWindow const&) = delete;
   GlWindow& operator=(GlWindow const&) = delete;

@@ -9,6 +9,7 @@
 #include "machine.hpp"
 #include "rift.hpp"
 #include "shapes.hpp"
+#include "vr_math.hpp"
 
 /** Compile and link shaders, throws std::runtime_error */
 unsigned link_program(char const* vertex_source, char const* fragment_source);
@@ -31,6 +32,12 @@ public:
   void draw(Machine const& machine, std::optional<RiftView> const& view, double time,
             int width, int height);
 
+  /** Draw what one eye sees into the current framebuffer of the given size. The
+      landscape is all around, the cockpit in front of it. menu is a texture
+      with premultiplied alpha to show over the picture, or 0. */
+  void draw_eye(Machine const& machine, std::optional<RiftView> const& view, double time,
+                vr::Eye const& eye, int width, int height, unsigned menu = 0);
+
   /** Show the landscape only as far as the original does, in its two shades */
   void set_original_distance(bool original) { m_original_distance = original; }
 
@@ -38,9 +45,27 @@ public:
   void set_solid_objects(bool solid) { m_solid_objects = solid; }
 
 private:
-  void draw_landscape(Machine const& machine, RiftCamera const& camera);
+  using Matrix = std::array<float, 16>;
+
+  /** Areas are x, y, width, height in the picture */
+  using Area = std::array<int, 4>;
+
+  // The view is all around in a headset, distances are then not measured along
+  // the direction of the camera
+  void draw_landscape(Machine const& machine, RiftCamera const& camera, Matrix const& matrix,
+                      bool all_around);
   void draw_objects(Machine const& machine, RiftView const& view);
-  void draw_models(Machine const& machine, RiftView const& view, double time);
+  void draw_billboards(Machine const& machine, RiftView const& view, double time,
+                       Matrix const& matrix);
+  void draw_models(Machine const& machine, RiftView const& view, double time,
+                   Matrix const& matrix, bool all_around);
+  void set_object_colors(Machine const& machine, unsigned program);
+
+  void begin_picture(Machine const& machine);
+  /** Corners are left, bottom, right, top in the space of the matrix */
+  void draw_picture(Area const& area, Matrix const& matrix, std::array<float, 4> const& corners);
+  void draw_overlay(Machine const& machine, RiftCamera const& camera, Matrix const& matrix,
+                    std::array<float, 4> const& corners);
   void update_mesh(uint8_t const* ram);
   void update_shapes(uint8_t const* ram);
   void update_models();
@@ -49,6 +74,8 @@ private:
   unsigned m_landscape_program = 0;
   unsigned m_object_program = 0;
   unsigned m_model_program = 0;
+  unsigned m_billboard_program = 0;
+  unsigned m_panel_program = 0;
   unsigned m_picture = 0;
   unsigned m_shape_texture = 0;
   unsigned m_empty_vao = 0;

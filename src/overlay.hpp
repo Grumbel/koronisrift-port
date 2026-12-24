@@ -23,6 +23,10 @@ public:
   /** Draw over a finished picture in a window of the given size */
   void draw(Menu const& menu, Machine const& machine, int width, int height);
 
+  /** Draw into a texture with the shape of the C64's picture and premultiplied
+      alpha. Changes the framebuffer to that of the window. */
+  unsigned draw_texture(Menu const& menu, Machine const& machine);
+
 private:
   struct Vertex
   {
@@ -54,6 +58,8 @@ private:
   unsigned m_texture = 0;
   unsigned m_vao = 0;
   unsigned m_buffer = 0;
+  unsigned m_target = 0; // for draw_texture()
+  unsigned m_framebuffer = 0;
   std::optional<Icons> m_icons;
   bool m_texture_has_icons = false;
   bool m_texture_ready = false;

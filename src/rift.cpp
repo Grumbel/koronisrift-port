@@ -13,8 +13,8 @@ namespace {
 
 constexpr double CELL_HEIGHT = 128; // height units in the size of a cell
 constexpr int HULK_HEIGHT = 32;
-constexpr double NEAR = 0.03; // cells
-constexpr double FAR = 40;
+constexpr double NEAR = RIFT_NEAR;
+constexpr double FAR = RIFT_FAR;
 constexpr int VIEW_ROW = 6;         // first character row of the 3D view
 
 constexpr uint16_t HEIGHT_TILE = 0x0400;
@@ -232,6 +232,22 @@ void rift_matrix(RiftCamera const& camera, float matrix[16])
   }
 }
 
+void rift_scene_matrix(RiftCamera const& camera, double matrix[16])
+{
+  double const s = std::sin(camera.heading);
+  double const c = std::cos(camera.heading);
+  double const side[4] = {c, -s, 0, -camera.x * c + camera.y * s};
+  double const depth[4] = {s, c, 0, -camera.x * s - camera.y * c};
+  double const up[4] = {0, 0, 1 / CELL_HEIGHT, -camera.height / CELL_HEIGHT};
+  for (int i = 0; i < 4; ++i) {
+    matrix[i * 4 + 0] = side[i];
+    matrix[i * 4 + 1] =
+      (96.0 * up[i] + camera.tilt * depth[i] + camera.roll * side[i]) / RIFT_FOCAL_LENGTH;
+    matrix[i * 4 + 2] = -depth[i];
+    matrix[i * 4 + 3] = i == 3 ? 1 : 0;
+  }
+}
+
 namespace {
 
 /** Size and place of the game's picture of an object */
@@ -304,7 +320,7 @@ bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite&
 }
 
 bool rift_model(RiftCamera const& camera, RiftObject const& object, double time,
-                RiftModel& model)
+                RiftModel& model, bool all_around)
 {
   constexpr double SPIN = 0.9;   // radians per second
   constexpr double WOBBLE = 2.1;
@@ -312,13 +328,14 @@ bool rift_model(RiftCamera const& camera, RiftObject const& object, double time,
 
   double const dx = object.x - camera.x;
   double const dy = object.y - camera.y;
-  double const depth = dx * std::sin(camera.heading) + dy * std::cos(camera.heading);
+  double const distance = std::hypot(dx, dy);
+  double const depth =
+    all_around ? distance : dx * std::sin(camera.heading) + dy * std::cos(camera.heading);
   if (depth < MIN_OBJECT_DEPTH) {
     return false;
   }
   // The same place for each heading of the camera, the picture is only like that
   // in the middle of the view
-  double const distance = std::hypot(dx, dy);
   Placement const place = place_object(camera, object, distance, distance);
   double const line = distance * CELL_HEIGHT / 96;
   model.x = static_cast<float>(object.x);
