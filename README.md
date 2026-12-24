@@ -42,8 +42,9 @@ earlier attack on the base. **Spoiler:** the base is a hulk too. According to
 [Wikipedia](https://en.wikipedia.org/wiki/Koronis_Rift) it is destroyed by
 sending the robot into it with a bomb module switched on.
 
-This is from the manual, except where noted. It is not checked against the code
-of the game.
+The numbers of hulks and saucers are from [docs/engine.md](docs/engine.md), the
+rest is from the manual, except where noted, and not checked against the code of
+the game.
 
 ## Graphics
 
