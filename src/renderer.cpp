@@ -55,6 +55,21 @@ uint fetch(vec2 pos)
   return texelFetch(picture, ivec2(area.xy + pos), 0).r;
 }
 
+// Distance to the crosshair in pixels of the picture, only right up to 1
+float crosshair_distance(vec2 pos)
+{
+  float result = 2.0;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      vec2 corner = floor(pos) + vec2(x, y);
+      if (fetch(corner + 0.5) >> 4 == 1u) {
+        result = min(result, length(max(abs(pos - corner - 0.5) - 0.5, 0.0)));
+      }
+    }
+  }
+  return result;
+}
+
 void main()
 {
   vec2 pos = uv * area.zw;
@@ -66,7 +81,21 @@ void main()
   uint pixel = fetch(pos);
   uint tag = pixel >> 4;
   bool shot = tag == 2u && !robot;
-  if (tag == 0u ? all(notEqual(uvec3(pixel), landscape)) : tag == 1u || shot) {
+
+  // The crosshair has the color of the laser, black without one. Dark ones are hard
+  // to see on the landscape, so use full brightness and a black outline.
+  if (tag == 1u) {
+    vec3 laser = palette[pixel & 15u];
+    float brightness = max(laser.r, max(laser.g, laser.b));
+    color = vec4(brightness > 0.0 ? laser / brightness : vec3(0.6), 1.0);
+    return;
+  }
+  if (!shot && crosshair_distance(pos) < 0.8) {
+    color = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+
+  if (tag == 0u ? all(notEqual(uvec3(pixel), landscape)) : shot) {
     color = vec4(palette[pixel & 15u], 1.0);
     return;
   }

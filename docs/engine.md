@@ -210,7 +210,8 @@ VIC-II marks which sprite a pixel is from. Landscape and objects are drawn new,
 on top of them from the original picture:
 
 - Sprite 0, the crosshair, and sprites 1 and 2, shots. If `$FF8C` is `$15` they
-  are the robot instead and left out.
+  are the robot instead and left out. The crosshair has the color of the laser
+  (`$FF1C`, from the table at `$2552`), it is drawn brighter and with an outline.
 - All pixels that have none of the three colors of the landscape, like debris.
 
 Sky, ground and ridge colors are taken from the game: `$FF8B` (`$FF6C` while

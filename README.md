@@ -52,7 +52,8 @@ The rifts are drawn with OpenGL: the game's map, camera and colors, but in the
 resolution of the window, with a longer view distance and smooth motion. Hulks,
 saucers and the robot use the game's pictures of them with smooth outlines, at
 full detail at any distance. The cockpit, crosshair, shots and debris are the
-original picture. With "Objects: 3D" in the menu hulks, saucers and the robot are
+original picture, except that the crosshair is brighter and has an outline to be
+easier to see. With "Objects: 3D" in the menu hulks, saucers and the robot are
 solid models, made from the same pictures. F2 switches to the original graphics and back at any time,
 `--original` starts with them. The game itself is the same either way.
 
