@@ -161,6 +161,18 @@ int main()
   press({BACK});
   CHECK(!menu.is_open());
 
+  // Only with a headset there is one more setting
+  CHECK(!settings.black_surroundings);
+  Menu vr_menu(states, machine, settings, true);
+  menu.open();
+  vr_menu.open();
+  CHECK(vr_menu.items().size() == menu.items().size() + 1);
+  vr_menu.input(UP);
+  vr_menu.input(CONFIRM);
+  CHECK(settings.black_surroundings && vr_menu.items().back() == "Around cockpit: Black");
+  vr_menu.input(LEFT);
+  CHECK(!settings.black_surroundings && vr_menu.items().back() == "Around cockpit: Rift");
+
   CHECK((wrap_text("one two three", 7) == std::vector<std::string>{"one two", "three"}));
   CHECK((wrap_text("abcdef", 4) == std::vector<std::string>{"abcd", "ef"}));
   return EXIT_SUCCESS;

@@ -244,6 +244,7 @@ std::optional<Menu::Input> menu_input(SDL_GamepadButton button)
 
 constexpr std::string_view ORIGINAL_DISTANCE = "original_distance=1";
 constexpr std::string_view SOLID_OBJECTS = "solid_objects=1";
+constexpr std::string_view BLACK_SURROUNDINGS = "black_surroundings=1";
 
 Settings load_settings(std::filesystem::path const& path)
 {
@@ -254,6 +255,8 @@ Settings load_settings(std::filesystem::path const& path)
       settings.original_distance = true;
     } else if (line == SOLID_OBJECTS) {
       settings.solid_objects = true;
+    } else if (line == BLACK_SURROUNDINGS) {
+      settings.black_surroundings = true;
     }
   }
   return settings;
@@ -265,7 +268,8 @@ void save_settings(std::filesystem::path const& path, Settings const& settings)
   std::filesystem::create_directories(path.parent_path(), ec);
   std::ofstream out(path);
   out << (settings.original_distance ? ORIGINAL_DISTANCE : "original_distance=0") << '\n'
-      << (settings.solid_objects ? SOLID_OBJECTS : "solid_objects=0") << '\n';
+      << (settings.solid_objects ? SOLID_OBJECTS : "solid_objects=0") << '\n'
+      << (settings.black_surroundings ? BLACK_SURROUNDINGS : "black_surroundings=0") << '\n';
   if (!out.flush()) {
     SDL_Log("Cannot write %s", path.c_str());
   }
@@ -331,7 +335,7 @@ App::App(Options const& opts, std::filesystem::path const& save_dir)
     m_settings(load_settings(m_settings_path)),
     m_machine(Roms::load(opts.rom_dir), Drive(D64(read_file(opts.disk)), save_dir), SAMPLE_RATE,
               [this](float const* s, int n) { queue_audio(s, n); }),
-    m_menu(SaveStates(save_dir / "states"), m_machine, m_settings),
+    m_menu(SaveStates(save_dir / "states"), m_machine, m_settings, opts.vr),
     m_window("Koronis Rift", WINDOW_WIDTH, WINDOW_HEIGHT,
              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                (opts.fullscreen ? SDL_WINDOW_FULLSCREEN : 0),
@@ -612,6 +616,7 @@ void App::draw(double elapsed)
   SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
   m_renderer.set_original_distance(m_settings.original_distance);
   m_renderer.set_solid_objects(m_settings.solid_objects);
+  m_renderer.set_black_surroundings(m_settings.black_surroundings);
   if (!m_vr || !draw_vr(view, width, height)) {
     m_renderer.draw(m_machine, view, m_clock, width, height);
     if (m_menu.is_open()) {

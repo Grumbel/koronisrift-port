@@ -76,6 +76,9 @@ it, so aiming is the same. Everything outside of the rifts, and the original
 graphics, are a flat screen. F12 or pressing the right stick makes the current
 place and direction of the head the new center.
 
+"Around cockpit" in the menu, only there with `--vr`, can be changed from "Rift" to
+"Black". The rift is then only visible through the window of the cockpit.
+
 Keyboard and gamepad work as usual, the controllers of the headset are not
 supported. The window needs the focus, it shows the picture of the left eye. See
 [docs/vr.md](docs/vr.md) for details and problems with SteamVR on NixOS.

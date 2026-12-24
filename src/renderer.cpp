@@ -34,6 +34,36 @@ void main()
 }
 )";
 
+// Inside of a black box, with a hole in the front. Rings of four sides: from the
+// hole to the border of the front, to the back, and to the center of the back.
+constexpr char SURROUNDINGS_VERTEX[] = R"(#version 330 core
+uniform mat4 matrix;
+uniform vec4 corners;       // of the hole: left, bottom, right, top
+uniform int ring;
+const float SIZE = 50.0;    // metres
+void main()
+{
+  int corner = gl_VertexID / 2 % 4;
+  int level = ring + gl_VertexID % 2;
+  bvec2 high = bvec2(corner == 1 || corner == 2, corner >= 2);
+  vec2 pos = mix(vec2(-SIZE), vec2(SIZE), high);
+  if (level == 0) {
+    pos = mix(corners.xy, corners.zw, high);
+  } else if (level == 3) {
+    pos = vec2(0.0);
+  }
+  gl_Position = matrix * vec4(pos, level >= 2 ? SIZE : 0.0, 1.0);
+}
+)";
+
+constexpr char SURROUNDINGS_FRAGMENT[] = R"(#version 330 core
+out vec4 color;
+void main()
+{
+  color = vec4(0.0, 0.0, 0.0, 1.0);
+}
+)";
+
 constexpr char PANEL_FRAGMENT[] = R"(#version 330 core
 uniform sampler2D panel;
 in vec2 uv;
@@ -396,6 +426,7 @@ Renderer::Renderer()
   m_model_program = link_program(MODEL_VERTEX, MODEL_FRAGMENT);
   m_billboard_program = link_program(BILLBOARD_VERTEX, OBJECT_FRAGMENT);
   m_panel_program = link_program(PICTURE_VERTEX, PANEL_FRAGMENT);
+  m_surroundings_program = link_program(SURROUNDINGS_VERTEX, SURROUNDINGS_FRAGMENT);
 
   glGenTextures(1, &m_shape_texture);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
@@ -446,6 +477,7 @@ Renderer::~Renderer()
     glDeleteBuffers(1, &model.vertices);
     glDeleteVertexArrays(1, &model.vao);
   }
+  glDeleteProgram(m_surroundings_program);
   glDeleteProgram(m_panel_program);
   glDeleteProgram(m_billboard_program);
   glDeleteProgram(m_model_program);
@@ -898,6 +930,18 @@ void Renderer::draw_eye(Machine const& machine, std::optional<RiftView> const& v
     // head see them on the target
     draw_overlay(machine, view->camera, at_distance(vr::scale_distance(eye.view, 0), 1),
                  corners({VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT}, 1));
+    if (m_black_surroundings) {
+      unsigned const program = m_surroundings_program;
+      glUseProgram(program);
+      glUniformMatrix4fv(glGetUniformLocation(program, "matrix"), 1, GL_FALSE,
+                         picture_matrix.data());
+      glUniform4fv(glGetUniformLocation(program, "corners"), 1,
+                   corners({VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT}, scale).data());
+      for (int ring = 0; ring < 3; ++ring) {
+        glUniform1i(glGetUniformLocation(program, "ring"), ring);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 10);
+      }
+    }
     for (Area const& area : {Area{VIEW_X, SCREEN_TOP, VIEW_WIDTH, VIEW_Y - SCREEN_TOP},
                              Area{VIEW_X, VIEW_BOTTOM, VIEW_WIDTH, SCREEN_BOTTOM - VIEW_BOTTOM}}) {
       draw_picture(area, picture_matrix, corners(area, scale));

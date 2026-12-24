@@ -39,6 +39,7 @@ constexpr char USAGE[] =
   "  size:WIDTHxHEIGHT  Size of these screenshots, before the first one\n"
   "  distance:original or distance:far  View distance of these screenshots\n"
   "  objects:3d or objects:pictures  Saucers, hulks and robot of these screenshots\n"
+  "  around:black or around:rift  What vr: shows around the cockpit\n"
   "  menu:KEYS[:FILE.ppm]  Open the menu, use it with the keys u d l r (move)\n"
   "                  a (confirm) b (back) and write a screenshot. With vr: before\n"
   "                  FILE it is one of vr:0,0,64\n"
@@ -82,6 +83,7 @@ GlOutput& gl_output()
   static GlOutput output;
   output.renderer.set_original_distance(g_settings.original_distance);
   output.renderer.set_solid_objects(g_settings.solid_objects);
+  output.renderer.set_black_surroundings(g_settings.black_surroundings);
   return output;
 }
 
@@ -275,6 +277,11 @@ void execute(Machine& machine, std::string const& save_dir, std::string const& c
       throw std::runtime_error("bad objects: " + arg);
     }
     g_settings.solid_objects = arg == "3d";
+  } else if (verb == "around") {
+    if (arg != "black" && arg != "rift") {
+      throw std::runtime_error("bad surroundings: " + arg);
+    }
+    g_settings.black_surroundings = arg == "black";
   } else if (verb == "menu") {
     use_menu(machine, save_dir, arg);
   } else if (verb == "ram") {

@@ -44,6 +44,9 @@ public:
   /** Draw saucers, hulks and robot as solid models instead of pictures */
   void set_solid_objects(bool solid) { m_solid_objects = solid; }
 
+  /** draw_eye() shows the landscape only in the window of the cockpit */
+  void set_black_surroundings(bool black) { m_black_surroundings = black; }
+
 private:
   using Matrix = std::array<float, 16>;
 
@@ -76,6 +79,7 @@ private:
   unsigned m_model_program = 0;
   unsigned m_billboard_program = 0;
   unsigned m_panel_program = 0;
+  unsigned m_surroundings_program = 0;
   unsigned m_picture = 0;
   unsigned m_shape_texture = 0;
   unsigned m_empty_vao = 0;
@@ -84,6 +88,7 @@ private:
   unsigned m_indices = 0;
   bool m_original_distance = false;
   bool m_solid_objects = false;
+  bool m_black_surroundings = false;
   Landscape m_landscape;
   std::array<Shape, SHAPE_COUNT> m_shapes{};
 

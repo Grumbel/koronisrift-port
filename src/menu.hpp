@@ -13,6 +13,7 @@ struct Settings
 {
   bool original_distance = false; // see only as far as in the original
   bool solid_objects = false;     // models instead of pictures
+  bool black_surroundings = false; // headset: see the rift only through the window
 };
 
 class Menu
@@ -21,7 +22,8 @@ public:
   enum class Input { UP, DOWN, LEFT, RIGHT, CONFIRM, BACK };
   enum class Page { MAIN, SAVE, OVERWRITE, LOAD, SYMBOLS };
 
-  Menu(SaveStates states, Machine& machine, Settings& settings);
+  /** Settings for a headset are only shown with vr */
+  Menu(SaveStates states, Machine& machine, Settings& settings, bool vr = false);
 
   void open();
   void close() { m_open = false; }
@@ -46,6 +48,7 @@ private:
   SaveStates m_states;
   Machine& m_machine;
   Settings& m_settings;
+  bool m_vr;
   bool m_open = false;
   bool m_loaded = false;
   Page m_page = Page::MAIN;

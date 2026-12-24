@@ -7,12 +7,12 @@
 
 namespace {
 
-enum MainItem { RESUME, SAVE, LOAD, DISTANCE, OBJECTS, SYMBOLS };
+enum MainItem { RESUME, SAVE, LOAD, DISTANCE, OBJECTS, SYMBOLS, SURROUNDINGS };
 
 } // namespace
 
-Menu::Menu(SaveStates states, Machine& machine, Settings& settings)
-  : m_states(std::move(states)), m_machine(machine), m_settings(settings)
+Menu::Menu(SaveStates states, Machine& machine, Settings& settings, bool vr)
+  : m_states(std::move(states)), m_machine(machine), m_settings(settings), m_vr(vr)
 {}
 
 void Menu::open()
@@ -51,6 +51,10 @@ void Menu::show(Page page, int selected)
                  (m_settings.original_distance ? "Original" : "Far"),
                std::string("Objects: ") + (m_settings.solid_objects ? "3D" : "Pictures"),
                "Symbols..."};
+    if (m_vr) {
+      m_items.push_back(std::string("Around cockpit: ") +
+                        (m_settings.black_surroundings ? "Black" : "Rift"));
+    }
     break;
   case Page::SAVE:
   case Page::LOAD:
@@ -109,6 +113,7 @@ void Menu::toggle()
   switch (m_selected) {
   case DISTANCE: setting = &m_settings.original_distance; break;
   case OBJECTS: setting = &m_settings.solid_objects; break;
+  case SURROUNDINGS: setting = &m_settings.black_surroundings; break;
   default: return;
   }
   *setting = !*setting;
@@ -137,7 +142,8 @@ void Menu::confirm()
       case SAVE: show(Page::SAVE); break;
       case LOAD: show(Page::LOAD); break;
       case DISTANCE:
-      case OBJECTS: toggle(); break;
+      case OBJECTS:
+      case SURROUNDINGS: toggle(); break;
       case SYMBOLS: show(Page::SYMBOLS); break;
       default: break;
       }

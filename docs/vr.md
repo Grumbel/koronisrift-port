@@ -17,6 +17,9 @@ the angles of the cockpit window is the same as that of `rift_matrix()`, which
 - The cockpit is 0.8 m away, other screens are 2 m away and smaller.
 - Crosshair, shots and debris come from the original picture and are at infinity.
   Both eyes see them on the target, also if the head is not in the center.
+- "Around cockpit: Black" draws the inside of a black box over the scene, with a
+  hole at the window of the cockpit. The rift is behind it, so leaning to the side
+  shows more of it, like with a real window.
 - Fog and visibility use the distance, not the depth along the camera. Otherwise
   they would change when the head turns.
 - Saucers and hulks are in the game's memory for all directions, also behind.
