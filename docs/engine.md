@@ -215,3 +215,21 @@ on top of them from the original picture:
 
 Sky, ground and ridge colors are taken from the game: `$FF8B` (`$FF6C` while
 `$FF6A` counts down a flash), color RAM and screen RAM of the view.
+
+## Solid models
+
+`src/models.cpp` makes a model from each shape, there is no other data for them.
+There are 35 different hulks in the 20 rifts, and most look like turned on a lathe:
+
+- Each run of pixels in a row is a round section. Runs that continue in the next
+  row with a similar size are one part, for example a leg or a body.
+- What is long and only a few rows high at the side of a body, like a gun, is cut
+  off first and becomes a tube.
+- Hips and shoulders, short parts with several others above or below, are only as
+  deep as the widest one of those.
+- The front and the back have the colors of the picture, the sides repeat its
+  outer part. Symmetric shapes look the same from all four sides.
+
+Size and place are those of the picture, so aiming is the same. Hulks have a fixed
+direction that is not from the game, saucers spin, and the robot faces the rover as
+there are pictures of its front and back.

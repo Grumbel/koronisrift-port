@@ -7,7 +7,7 @@
 
 namespace {
 
-enum MainItem { RESUME, SAVE, LOAD, DISTANCE, SYMBOLS };
+enum MainItem { RESUME, SAVE, LOAD, DISTANCE, OBJECTS, SYMBOLS };
 
 } // namespace
 
@@ -49,6 +49,7 @@ void Menu::show(Page page, int selected)
     m_items = {"Resume", "Save...", "Load...",
                std::string("View distance: ") +
                  (m_settings.original_distance ? "Original" : "Far"),
+               std::string("Objects: ") + (m_settings.solid_objects ? "3D" : "Pictures"),
                "Symbols..."};
     break;
   case Page::SAVE:
@@ -88,8 +89,8 @@ void Menu::input(Input input)
     break;
   case Input::LEFT:
   case Input::RIGHT:
-    if (m_page == Page::MAIN && m_selected == DISTANCE) {
-      toggle_distance();
+    if (m_page == Page::MAIN) {
+      toggle();
     }
     break;
   case Input::CONFIRM:
@@ -101,10 +102,17 @@ void Menu::input(Input input)
   }
 }
 
-void Menu::toggle_distance()
+/** Change the selected item of the main page, if it is a setting */
+void Menu::toggle()
 {
-  m_settings.original_distance = !m_settings.original_distance;
-  show(Page::MAIN, DISTANCE);
+  bool* setting = nullptr;
+  switch (m_selected) {
+  case DISTANCE: setting = &m_settings.original_distance; break;
+  case OBJECTS: setting = &m_settings.solid_objects; break;
+  default: return;
+  }
+  *setting = !*setting;
+  show(Page::MAIN, m_selected);
 }
 
 void Menu::back()
@@ -128,7 +136,8 @@ void Menu::confirm()
       case RESUME: close(); break;
       case SAVE: show(Page::SAVE); break;
       case LOAD: show(Page::LOAD); break;
-      case DISTANCE: toggle_distance(); break;
+      case DISTANCE:
+      case OBJECTS: toggle(); break;
       case SYMBOLS: show(Page::SYMBOLS); break;
       default: break;
       }

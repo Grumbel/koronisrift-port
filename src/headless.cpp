@@ -36,6 +36,7 @@ constexpr char USAGE[] =
   "  gl:FILE.ppm     Write a screenshot of the new graphics, uses OpenGL\n"
   "  size:WIDTHxHEIGHT  Size of these screenshots, before the first one\n"
   "  distance:original or distance:far  View distance of these screenshots\n"
+  "  objects:3d or objects:pictures  Saucers, hulks and robot of these screenshots\n"
   "  menu:KEYS[:FILE.ppm]  Open the menu, use it with the keys u d l r (move)\n"
   "                  a (confirm) b (back) and write a screenshot\n"
   "  ram:FILE        Write the 64 KiB RAM\n"
@@ -83,7 +84,8 @@ void write_gl_ppm(Machine const& machine, std::string const& path, Menu const* m
   int const width = GlOutput::width;
   int const height = GlOutput::height;
   output.renderer.set_original_distance(g_settings.original_distance);
-  output.renderer.draw(machine, view, width, height);
+  output.renderer.set_solid_objects(g_settings.solid_objects);
+  output.renderer.draw(machine, view, machine.time(), width, height);
   if (menu) {
     output.overlay.draw(*menu, machine, width, height);
   }
@@ -190,6 +192,11 @@ void execute(Machine& machine, std::string const& save_dir, std::string const& c
       throw std::runtime_error("bad distance: " + arg);
     }
     g_settings.original_distance = arg == "original";
+  } else if (verb == "objects") {
+    if (arg != "3d" && arg != "pictures") {
+      throw std::runtime_error("bad objects: " + arg);
+    }
+    g_settings.solid_objects = arg == "3d";
   } else if (verb == "menu") {
     use_menu(machine, save_dir, arg);
   } else if (verb == "ram") {

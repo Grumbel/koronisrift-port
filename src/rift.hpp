@@ -85,6 +85,22 @@ struct RiftSprite
 /** Returns false if the object is not in front of the camera */
 bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite& sprite);
 
+/** Where the solid model of an object is. It has the size of the picture. */
+struct RiftModel
+{
+  float x, y, height;        // center of the bottom, as in the landscape
+  float column, row;         // size of the picture's pixels in cells and height units
+  float right_x, right_y;    // where the right side of the picture points to
+  float lean_x, lean_y;      // rows it gets higher per column in these directions
+  float nearer;              // to subtract from z for the depth test
+  float depth;               // cells
+};
+
+/** Saucers spin with the time in seconds. Returns false if the object is not in
+    front of the camera */
+bool rift_model(RiftCamera const& camera, RiftObject const& object, double time,
+                RiftModel& model);
+
 /** Moves camera and objects smoothly from one of the game's pictures to the next */
 class RiftMotion
 {

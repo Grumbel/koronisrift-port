@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <epoxy/gl.h>
+
+#include "models.hpp"
 
 namespace {
 
@@ -175,6 +178,89 @@ void main()
 }
 )";
 
+constexpr char MODEL_VERTEX[] = R"(#version 330 core
+layout(location = 0) in vec3 position; // columns, rows, columns to the front
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 section;
+layout(location = 3) in vec4 texture_area; // center, half width, row, fold
+uniform mat4 matrix;
+uniform vec3 origin;
+uniform vec2 scale;         // cells per column, height units per row
+uniform vec2 right;
+uniform vec2 lean;
+uniform float nearer;
+uniform vec3 camera;
+out vec3 shape_position;
+out vec3 world_normal;
+out vec3 to_camera;
+out vec2 around;
+flat out float fold;
+out vec3 area;
+void main()
+{
+  vec2 front = vec2(right.y, -right.x);
+  vec2 offset = right * position.x + front * position.z;
+  float height = origin.z + (position.y + dot(offset, lean)) * scale.y;
+  vec3 world = vec3(origin.xy + offset * scale.x, height);
+  gl_Position = matrix * vec4(world, 1.0);
+  gl_Position.z -= nearer;
+  shape_position = position;
+  world_normal = vec3(right * normal.x + front * normal.z, normal.y);
+  // One unit up is half as long on the screen as one to the side
+  to_camera = (camera - world) * vec3(1.0, 1.0, 0.5 / 128.0);
+  around = section;
+  area = texture_area.xyz;
+  fold = texture_area.w;
+}
+)";
+
+constexpr char MODEL_FRAGMENT[] = R"(#version 330 core
+uniform sampler2DArray shapes; // coverage with black, object color, white, any
+uniform float shape;
+uniform vec3 black;
+uniform vec3 object;
+uniform vec3 white;
+uniform vec3 sky;
+uniform float fog;
+uniform float dissolved;
+in vec3 shape_position;
+in vec3 world_normal;
+in vec3 to_camera;
+in vec2 around;
+in vec3 area;
+flat in float fold;
+out vec4 color;
+void main()
+{
+  vec3 block = floor(shape_position * vec3(1.0, 0.5, 1.0));
+  if (fract(sin(dot(block, vec3(12.9898, 78.233, 37.719))) * 43758.5453) < dissolved) {
+    discard;
+  }
+
+  // The front and the back have the picture, the sides repeat its outer part
+  float edge = sqrt(1.0 - fold * fold);
+  float ratio = abs(around.x) * edge > abs(around.y) * fold
+    ? sign(around.x) * abs(around.y) * fold / edge : around.x;
+  vec2 uv = vec2(area.x + ratio * area.y, area.z) / vec2(24.0, 42.0);
+  vec4 part = texture(shapes, vec3(uv, shape));
+  vec3 base = part.a > 0.1
+    ? (part.r * black + part.g * object + part.b * white) / part.a : object;
+
+  vec3 normal = normalize(world_normal);
+  vec3 eye = normalize(to_camera);
+  if (dot(normal, eye) < 0.0) { // the inside, visible through the holes of an explosion
+    normal = -normal;
+  }
+  vec3 light = normalize(vec3(-0.8, 0.6, 1.1)); // from the side of the landscape's
+  float diffuse = 0.55 + 0.45 * dot(normal, light);
+  // Some of the sky at the outline, otherwise black parts have no shape
+  float rim = pow(1.0 - clamp(dot(normal, eye), 0.0, 1.0), 3.0);
+  float shine = pow(max(dot(normal, normalize(light + eye)), 0.0), 40.0);
+  vec3 shade = base * (0.35 + 0.8 * diffuse) + sky * 0.18 * rim + vec3(0.22 * shine);
+  color = vec4(mix(shade, sky, fog), 1.0);
+}
+)";
+
 unsigned compile(GLenum type, char const* source)
 {
   unsigned const shader = glCreateShader(type);
@@ -189,6 +275,13 @@ unsigned compile(GLenum type, char const* source)
     throw std::runtime_error("shader: " + std::string(log.data()));
   }
   return shader;
+}
+
+/** Part of the sky in the color, the same as in the shader of the landscape */
+float fog_amount(float depth)
+{
+  float const t = std::clamp((depth - FOG_START) / (VIEW_DISTANCE - FOG_START), 0.0f, 1.0f);
+  return t * t * (3 - 2 * t);
 }
 
 std::array<float, 3> to_rgb(uint32_t rgba)
@@ -229,6 +322,7 @@ Renderer::Renderer()
   m_landscape_program = link_program(LANDSCAPE_VERTEX, LANDSCAPE_FRAGMENT);
 
   m_object_program = link_program(OBJECT_VERTEX, OBJECT_FRAGMENT);
+  m_model_program = link_program(MODEL_VERTEX, MODEL_FRAGMENT);
 
   glGenTextures(1, &m_shape_texture);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_shape_texture);
@@ -275,6 +369,11 @@ Renderer::Renderer()
 
 Renderer::~Renderer()
 {
+  for (Model const& model : m_models) {
+    glDeleteBuffers(1, &model.vertices);
+    glDeleteVertexArrays(1, &model.vao);
+  }
+  glDeleteProgram(m_model_program);
   glDeleteBuffers(1, &m_indices);
   glDeleteBuffers(1, &m_heights);
   glDeleteVertexArrays(1, &m_vao);
@@ -315,6 +414,83 @@ void Renderer::update_shapes(uint8_t const* ram)
   m_shapes = shapes;
 }
 
+void Renderer::update_models()
+{
+  for (size_t i = 0; i < m_models.size(); ++i) {
+    Model& model = m_models[i];
+    if (model.vao != 0 && model.shape == m_shapes[i]) {
+      continue;
+    }
+    if (model.vao == 0) {
+      glGenVertexArrays(1, &model.vao);
+      glGenBuffers(1, &model.vertices);
+      glBindVertexArray(model.vao);
+      glBindBuffer(GL_ARRAY_BUFFER, model.vertices);
+      auto const attribute = [](GLuint index, int size, size_t offset) {
+        glVertexAttribPointer(index, size, GL_FLOAT, GL_FALSE, sizeof(ModelVertex),
+                              reinterpret_cast<void const*>(offset));
+        glEnableVertexAttribArray(index);
+      };
+      attribute(0, 3, offsetof(ModelVertex, x));
+      attribute(1, 3, offsetof(ModelVertex, nx));
+      attribute(2, 2, offsetof(ModelVertex, around_x));
+      attribute(3, 4, offsetof(ModelVertex, center));
+    }
+    auto const vertices = build_model(m_shapes[i]);
+    glBindBuffer(GL_ARRAY_BUFFER, model.vertices);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(ModelVertex)),
+                 vertices.data(), GL_STATIC_DRAW);
+    model.count = static_cast<int>(vertices.size());
+    model.shape = m_shapes[i];
+  }
+}
+
+void Renderer::draw_models(Machine const& machine, RiftView const& view, double time)
+{
+  unsigned const program = m_model_program;
+  auto const uniform = [&](char const* name) { return glGetUniformLocation(program, name); };
+  auto const set_color = [&](char const* name, int color) {
+    glUniform3fv(uniform(name), 1, to_rgb(machine.palette()[color]).data());
+  };
+  RiftCamera const& camera = view.camera;
+  std::array<float, 16> matrix{};
+  rift_matrix(camera, matrix.data());
+
+  update_shapes(machine.sys().ram);
+  update_models();
+  glUseProgram(program);
+  glUniformMatrix4fv(uniform("matrix"), 1, GL_FALSE, matrix.data());
+  glUniform3f(uniform("camera"), static_cast<float>(camera.x), static_cast<float>(camera.y),
+              static_cast<float>(camera.height));
+  glUniform1i(uniform("shapes"), 0);
+  set_color("black", 0);
+  set_color("white", 1);
+  set_color("sky", rift_sky_color(machine.sys().ram));
+
+  glEnable(GL_DEPTH_TEST);
+  size_t const count = m_original_distance ? RiftView::GAME_OBJECTS : view.objects.size();
+  for (size_t i = 0; i < count; ++i) {
+    RiftObject const& object = view.objects[i];
+    RiftModel place;
+    if (!object.visible || !rift_model(camera, object, time, place) || place.depth >= VIEW_DISTANCE) {
+      continue;
+    }
+    glUniform3f(uniform("origin"), place.x, place.y, place.height);
+    glUniform2f(uniform("scale"), place.column, place.row);
+    glUniform2f(uniform("right"), place.right_x, place.right_y);
+    glUniform2f(uniform("lean"), place.lean_x, place.lean_y);
+    glUniform1f(uniform("nearer"), place.nearer);
+    glUniform1f(uniform("shape"), static_cast<float>(object.shape));
+    glUniform1f(uniform("fog"), m_original_distance ? 0.0f : fog_amount(place.depth));
+    glUniform1f(uniform("dissolved"), static_cast<float>(object.dissolved));
+    set_color("object", object.color);
+    Model const& model = m_models[static_cast<size_t>(object.shape)];
+    glBindVertexArray(model.vao);
+    glDrawArrays(GL_TRIANGLES, 0, model.count);
+  }
+  glDisable(GL_DEPTH_TEST);
+}
+
 void Renderer::draw_objects(Machine const& machine, RiftView const& view)
 {
   std::vector<std::pair<RiftSprite, RiftObject const*>> sprites;
@@ -349,13 +525,12 @@ void Renderer::draw_objects(Machine const& machine, RiftView const& view)
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   glBindVertexArray(m_empty_vao);
   for (auto const& [sprite, object] : sprites) {
-    float const fog = (sprite.depth - FOG_START) / (VIEW_DISTANCE - FOG_START);
-    float const t = m_original_distance ? 0.0f : std::clamp(fog, 0.0f, 1.0f);
     glUniform4f(glGetUniformLocation(program, "area"), sprite.left, sprite.bottom, sprite.right,
                 sprite.top);
     glUniform1f(glGetUniformLocation(program, "z"), sprite.z);
     glUniform1f(glGetUniformLocation(program, "shape"), static_cast<float>(object->shape));
-    glUniform1f(glGetUniformLocation(program, "fog"), t * t * (3 - 2 * t)); // smoothstep
+    glUniform1f(glGetUniformLocation(program, "fog"),
+                m_original_distance ? 0.0f : fog_amount(sprite.depth));
     glUniform1f(glGetUniformLocation(program, "dissolved"),
                 static_cast<float>(object->dissolved));
     set_color("object", object->color);
@@ -413,8 +588,8 @@ void Renderer::draw_landscape(Machine const& machine, RiftCamera const& camera)
   glDisable(GL_DEPTH_TEST);
 }
 
-void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view, int width,
-                    int height)
+void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view, double time,
+                    int width, int height)
 {
   int const picture_width = machine.width();
   int const picture_height = machine.height();
@@ -467,7 +642,11 @@ void Renderer::draw(Machine const& machine, std::optional<RiftView> const& view,
     set_area(VIEW_X, VIEW_Y, VIEW_WIDTH, VIEW_HEIGHT);
     glEnable(GL_SCISSOR_TEST);
     draw_landscape(machine, camera);
-    draw_objects(machine, *view);
+    if (m_solid_objects) {
+      draw_models(machine, *view, time);
+    } else {
+      draw_objects(machine, *view);
+    }
 
     RiftFrame const& frame = machine.rift_frame();
     RiftCamera const& picture_camera = frame.view.camera;

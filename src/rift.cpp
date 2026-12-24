@@ -232,27 +232,25 @@ void rift_matrix(RiftCamera const& camera, float matrix[16])
   }
 }
 
-bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite& sprite)
-{
-  constexpr double MIN_DEPTH = 0.05;
-  constexpr double MAX_SIZE = 62; // all pixels of the shape are shown
-  constexpr double WINDOW_LINES = 48;
-  constexpr double WINDOW_COLUMNS = 40;
+namespace {
 
-  double const dx = object.x - camera.x;
-  double const dy = object.y - camera.y;
-  double const s = std::sin(camera.heading);
-  double const c = std::cos(camera.heading);
-  double const depth = dx * s + dy * c;
-  if (depth < MIN_DEPTH) {
-    return false;
-  }
-  double const ratio = (dx * c - dy * s) / depth;
+/** Size and place of the game's picture of an object */
+struct Placement
+{
+  double scale;  // 1 if all pixels of the shape are shown
+  double lines;  // from the horizon to the bottom
+  double nearer; // factor for the depth to not vanish in the ground
+};
+
+Placement place_object(RiftCamera const& camera, RiftObject const& object, double distance,
+                       double depth)
+{
+  constexpr double MAX_SIZE = 62; // all pixels of the shape are shown
 
   // The game has this as table, $5A3B
-  double size = 50 / (std::hypot(dx, dy) + 0.25);
-  double lines = camera.tilt + camera.roll * ratio + object.lines;
-  double nearer = 1; // moves the picture to the camera for the depth test
+  double size = 50 / (distance + 0.25);
+  double lines = object.lines;
+  double nearer = 1;
   switch (object.kind) {
   case RiftObject::Kind::HULK:
     // Stands on the ground, a bit lower as legs are in front of the center
@@ -270,17 +268,88 @@ bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite&
     nearer = 0.5;
     break;
   }
+  return {std::min(size, MAX_SIZE) / MAX_SIZE, lines, nearer};
+}
 
-  double const scale = std::min(size, MAX_SIZE) / MAX_SIZE;
+constexpr double MIN_OBJECT_DEPTH = 0.05;
+
+} // namespace
+
+bool rift_sprite(RiftCamera const& camera, RiftObject const& object, RiftSprite& sprite)
+{
+  constexpr double WINDOW_LINES = 48;
+  constexpr double WINDOW_COLUMNS = 40;
+
+  double const dx = object.x - camera.x;
+  double const dy = object.y - camera.y;
+  double const s = std::sin(camera.heading);
+  double const c = std::cos(camera.heading);
+  double const depth = dx * s + dy * c;
+  if (depth < MIN_OBJECT_DEPTH) {
+    return false;
+  }
+  double const ratio = (dx * c - dy * s) / depth;
+  Placement const place = place_object(camera, object, std::hypot(dx, dy), depth);
+  double const lines = place.lines + camera.tilt + camera.roll * ratio;
   double const x = 48 * ratio / WINDOW_COLUMNS;
-  double const half_width = scale * SHAPE_WIDTH / 2 / WINDOW_COLUMNS;
+  double const half_width = place.scale * SHAPE_WIDTH / 2 / WINDOW_COLUMNS;
   sprite.left = static_cast<float>(x - half_width);
   sprite.right = static_cast<float>(x + half_width);
   sprite.bottom = static_cast<float>(lines / WINDOW_LINES);
-  sprite.top = static_cast<float>((lines + scale * SHAPE_HEIGHT) / WINDOW_LINES);
+  sprite.top = static_cast<float>((lines + place.scale * SHAPE_HEIGHT) / WINDOW_LINES);
   sprite.z = static_cast<float>((FAR + NEAR) / (FAR - NEAR) -
-                                2 * FAR * NEAR / (FAR - NEAR) / (depth * nearer));
+                                2 * FAR * NEAR / (FAR - NEAR) / (depth * place.nearer));
   sprite.depth = static_cast<float>(depth);
+  return true;
+}
+
+bool rift_model(RiftCamera const& camera, RiftObject const& object, double time,
+                RiftModel& model)
+{
+  constexpr double SPIN = 0.9;   // radians per second
+  constexpr double WOBBLE = 2.1;
+  constexpr double LEAN = 0.07;
+
+  double const dx = object.x - camera.x;
+  double const dy = object.y - camera.y;
+  double const depth = dx * std::sin(camera.heading) + dy * std::cos(camera.heading);
+  if (depth < MIN_OBJECT_DEPTH) {
+    return false;
+  }
+  // The same place for each heading of the camera, the picture is only like that
+  // in the middle of the view
+  double const distance = std::hypot(dx, dy);
+  Placement const place = place_object(camera, object, distance, distance);
+  double const line = distance * CELL_HEIGHT / 96;
+  model.x = static_cast<float>(object.x);
+  model.y = static_cast<float>(object.y);
+  model.height = static_cast<float>(camera.height + place.lines * line);
+  model.column = static_cast<float>(place.scale * distance / 48);
+  model.row = static_cast<float>(place.scale * line);
+  model.nearer =
+    static_cast<float>(2 * FAR * NEAR / (FAR - NEAR) * (1 / place.nearer - 1));
+  model.depth = static_cast<float>(depth);
+
+  double angle = 0; // of the right side, clockwise from +y
+  model.lean_x = model.lean_y = 0;
+  switch (object.kind) {
+  case RiftObject::Kind::HULK:
+    // Any direction, but always the same one. The first hulk of the game shows
+    // its side.
+    angle = std::fmod(object.x * 2.399963 + object.y * 4.1 + 5.1, 2 * std::numbers::pi);
+    break;
+  case RiftObject::Kind::SAUCER:
+    angle = time * SPIN;
+    model.lean_x = static_cast<float>(LEAN * std::cos(time * WOBBLE));
+    model.lean_y = static_cast<float>(LEAN * std::sin(time * WOBBLE));
+    break;
+  case RiftObject::Kind::ROBOT:
+    // There are pictures for both directions, so it is always seen from the front
+    angle = std::atan2(dx, dy) + std::numbers::pi / 2;
+    break;
+  }
+  model.right_x = static_cast<float>(std::sin(angle));
+  model.right_y = static_cast<float>(std::cos(angle));
   return true;
 }
 

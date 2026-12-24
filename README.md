@@ -52,7 +52,8 @@ The rifts are drawn with OpenGL: the game's map, camera and colors, but in the
 resolution of the window, with a longer view distance and smooth motion. Hulks,
 saucers and the robot use the game's pictures of them with smooth outlines, at
 full detail at any distance. The cockpit, crosshair, shots and debris are the
-original picture. F2 switches to the original graphics and back at any time,
+original picture. With "Objects: 3D" in the menu hulks, saucers and the robot are
+solid models, made from the same pictures. F2 switches to the original graphics and back at any time,
 `--original` starts with them. The game itself is the same either way.
 
 As the view is longer than in the original, mountains and hulks can be seen that
@@ -68,7 +69,7 @@ Start on the gamepad or F10 stops the game and opens a menu:
   These are states of the whole machine, they work at any time, also in the
   middle of a fight. They can become unusable with a new version of this
   program, the game's own saves in the Scoutcraft do not.
-- View distance, see above. It is remembered.
+- View distance and Objects, see above. They are remembered.
 - Symbols... explains the symbols on the modules and the displays of the rover.
   In a wide window that is also left and right of the menu.
 
@@ -147,7 +148,8 @@ repository:
     tools/terrain.py rift.bin
     tools/terrain.py --map rift.bin
 
-`gl:FILE.ppm` instead of `shot:` gives a screenshot of the new graphics.
+`gl:FILE.ppm` instead of `shot:` gives a screenshot of the new graphics, with
+solid models after `objects:3d`.
 `menu:KEYS` uses the menu: `menu:daa` makes a new savegame in `SAVE_DIR`, and
 `menu:ddaa` loads the newest one, which is faster than playing to that point.
 

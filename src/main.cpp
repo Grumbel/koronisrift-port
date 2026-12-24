@@ -237,6 +237,7 @@ std::optional<Menu::Input> menu_input(SDL_GamepadButton button)
 }
 
 constexpr std::string_view ORIGINAL_DISTANCE = "original_distance=1";
+constexpr std::string_view SOLID_OBJECTS = "solid_objects=1";
 
 Settings load_settings(std::filesystem::path const& path)
 {
@@ -245,6 +246,8 @@ Settings load_settings(std::filesystem::path const& path)
   for (std::string line; std::getline(in, line);) {
     if (line == ORIGINAL_DISTANCE) {
       settings.original_distance = true;
+    } else if (line == SOLID_OBJECTS) {
+      settings.solid_objects = true;
     }
   }
   return settings;
@@ -255,7 +258,8 @@ void save_settings(std::filesystem::path const& path, Settings const& settings)
   std::error_code ec;
   std::filesystem::create_directories(path.parent_path(), ec);
   std::ofstream out(path);
-  out << (settings.original_distance ? ORIGINAL_DISTANCE : "original_distance=0") << '\n';
+  out << (settings.original_distance ? ORIGINAL_DISTANCE : "original_distance=0") << '\n'
+      << (settings.solid_objects ? SOLID_OBJECTS : "solid_objects=0") << '\n';
   if (!out.flush()) {
     SDL_Log("Cannot write %s", path.c_str());
   }
@@ -566,7 +570,8 @@ void App::draw(double elapsed)
   int height = 0;
   SDL_GetWindowSizeInPixels(m_window.get(), &width, &height);
   m_renderer.set_original_distance(m_settings.original_distance);
-  m_renderer.draw(m_machine, view, width, height);
+  m_renderer.set_solid_objects(m_settings.solid_objects);
+  m_renderer.draw(m_machine, view, m_clock, width, height);
   if (m_menu.is_open()) {
     m_overlay.draw(m_menu, m_machine, width, height);
   }

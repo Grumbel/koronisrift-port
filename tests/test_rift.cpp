@@ -123,6 +123,31 @@ int main()
   hulk.y = 34;
   CHECK(!rift_sprite(level, hulk, sprite));
 
+  // Models have the size and place of the picture in the middle of the view
+  hulk.y = 36;
+  RiftModel model;
+  CHECK(rift_sprite(level, hulk, sprite) && rift_model(level, hulk, 0, model));
+  p = project(level, model.x + 12 * model.column, model.y, model.height + 42 * model.row);
+  CHECK(near((p.x - 128) / 40, sprite.right) && near((p.y - 128) / 48, sprite.top));
+  CHECK(near(project(level, model.x, model.y, model.height).y, 128 + 48 * sprite.bottom));
+  CHECK(near(std::hypot(model.right_x, model.right_y), 1));
+
+  // They do not turn or change with the camera, unlike robot and saucers
+  RiftModel turned;
+  RiftCamera other = level;
+  other.heading = 0.5;
+  CHECK(rift_model(other, hulk, 9, turned));
+  CHECK(near(turned.right_x, model.right_x) && near(turned.column, model.column) &&
+        near(turned.height, model.height));
+  RiftObject const saucer{true, RiftObject::Kind::SAUCER, 70, 36, 0, 3, 2};
+  CHECK(rift_model(level, saucer, 0, model) && rift_model(level, saucer, 1, turned));
+  CHECK(!near(turned.right_x, model.right_x));
+  RiftObject const robot{true, RiftObject::Kind::ROBOT, 70, 36, 0, 1, 2};
+  CHECK(rift_model(level, robot, 1, model));
+  CHECK(near(model.right_x, 1) && near(model.right_y, 0));
+  hulk.y = 34;
+  CHECK(!rift_model(level, hulk, 0, model));
+
   // Shape: a run, three single pixels, broken data ends somewhere
   std::vector<uint8_t> packed(0x10000);
   packed[0x36b7 + 8 * 2 + 1] = 0x50;

@@ -150,7 +150,14 @@ int main()
   press({DOWN, DOWN, DOWN, RIGHT});
   CHECK(settings.original_distance && menu.selected() == 3);
   press({CONFIRM});
-  CHECK(!settings.original_distance);
+  CHECK(!settings.original_distance && !settings.solid_objects);
+  press({DOWN, LEFT});
+  CHECK(settings.solid_objects && !settings.original_distance && menu.selected() == 4);
+  press({CONFIRM});
+  CHECK(!settings.solid_objects);
+  press({DOWN, RIGHT, CONFIRM});
+  CHECK(menu.page() == Menu::Page::SYMBOLS && !settings.solid_objects);
+  press({BACK});
   press({BACK});
   CHECK(!menu.is_open());
 

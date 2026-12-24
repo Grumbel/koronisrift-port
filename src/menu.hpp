@@ -12,6 +12,7 @@
 struct Settings
 {
   bool original_distance = false; // see only as far as in the original
+  bool solid_objects = false;     // models instead of pictures
 };
 
 class Menu
@@ -40,7 +41,7 @@ private:
   void show(Page page, int selected = 0);
   void confirm();
   void back();
-  void toggle_distance();
+  void toggle();
 
   SaveStates m_states;
   Machine& m_machine;
