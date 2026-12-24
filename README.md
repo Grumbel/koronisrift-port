@@ -65,7 +65,8 @@ instead of fog, and only the hulk next to the rover is visible.
 ## Virtual reality
 
 `--vr` shows the game on a headset with OpenXR. Start SteamVR, Monado or WiVRn
-first:
+first. SteamVR has to be started from Steam, on NixOS it does not work if the game
+starts it:
 
     nix run .#with-vice-roms -- --vr --skip-intro ../KORONISR.D64
 

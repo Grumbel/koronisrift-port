@@ -45,6 +45,11 @@ its search path:
 name. The package has them in its RUNPATH (`postFixup` in `flake.nix`), the
 development shell in `LD_LIBRARY_PATH`. `steam-run` is not needed.
 
+If SteamVR is not running, `vrclient.so` starts its `vrserver` as a child of the
+game. That program needs libSDL2, libpipewire and others from Steam's own runtime,
+and fails with "libSDL2-2.0.so.0: cannot open shared object file". Start SteamVR
+from Steam first, then it has them.
+
 ## Testing without a headset
 
 `koronis-headless` writes pictures of both eyes, see `vr:` in its help. The

@@ -205,7 +205,8 @@ void VrSession::Impl::create_instance(bool egl)
   if (XR_FAILED(result)) {
     instance = XR_NULL_HANDLE;
   }
-  check(result, "cannot start the runtime, for SteamVR see logs/xrclient_koronisrift.txt of Steam");
+  check(result, "cannot connect to the runtime, is it running? Start SteamVR from Steam first, its "
+                "log is logs/xrclient_koronisrift.txt there");
 }
 
 void VrSession::Impl::create_target(Target& target, XrViewConfigurationView const& config,
